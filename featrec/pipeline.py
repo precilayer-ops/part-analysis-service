@@ -10,10 +10,11 @@ SDK_VERSION = "0.1.0"
 
 
 def inspect_body(solid):
-    """(turning profile or None, body document) for a solid."""
+    """(turning profile or None, body document, face meshes) for a solid."""
     started = time.time()
     aag = AAG(solid)
-    body_type, lathe_features, turned, profile = lathe.analyze(aag)
+    meshes = export.face_meshes(solid)
+    body_type, lathe_features, turned, profile = lathe.analyze(aag, meshes)
     hole_list, used = holes.recognize(aag, turned)
     used |= turned
     chamfers, chamfer_faces = blends.recognize_chamfers(aag, used)
@@ -40,7 +41,7 @@ def inspect_body(solid):
             **milling_features,
         },
         "dfm": access,
-    }
+    }, meshes
 
 
 def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False):
@@ -61,9 +62,8 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
     for part in loader.read_step(path):
         bodies = []
         for index, solid in enumerate(part["solids"], start=1):
-            profile, body = inspect_body(solid)
+            profile, body, meshes = inspect_body(solid)
             bodies.append(body)
-            meshes = export.face_meshes(solid)
             if raycast.available:  # the compiled ray caster (see featrec/raycast.c)
                 body["dfm"].update(dfm.analyze(meshes))
                 body["semanticCodes"]["warnings"] += dfm.warnings(body["dfm"])

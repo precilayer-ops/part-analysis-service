@@ -9,7 +9,7 @@ from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Vec
 
-from . import geom, turning
+from . import envelope, geom, turning
 from .aag import CONCAVE, SMOOTH
 
 ANG_TOL = math.radians(0.5)
@@ -193,17 +193,6 @@ def _split_planes(aag, cats, internal):
     return turn, bore
 
 
-def _profile_length(face, kind):
-    """Length of the face's generating line in the turning profile."""
-    surf = BRepAdaptor_Surface(face)
-    dv = surf.LastVParameter() - surf.FirstVParameter()
-    if kind == geom.CYLINDER:
-        return dv
-    if kind == geom.CONE:
-        return dv  # cone V runs along the slant
-    if kind == geom.TORUS:
-        return surf.Torus().MinorRadius() * dv
-    return 0.0
 
 
 def _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi):
@@ -244,7 +233,7 @@ def _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi):
         def of(cat):
             return sorted(f for f in comp if f in internal and cats[f] == cat)
 
-        bores.append({
+        bores.append((comp, {
             "boreDiameters": of("diameter"),
             "boreContours": of("contour"),
             "boreFaces": sorted(f for f in comp if f in bore_planes),
@@ -252,31 +241,17 @@ def _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi):
             "axis": axis,
             "bottom": bottom,
             "threads": [],
-            "maximumState": {
-                "contourLength": sum(_profile_length(aag.face(f), aag.kinds[f]) for f in comp
-                                     if f in internal)
-                + sum(_plane_width(aag, loc, direction, f) for f in comp if f in bore_planes),
-                "maxDiameter": 2 * rmax,
-                "length": z1 - z0,
-            },
-        })
+            "maximumState": (2 * rmax, z0, z1),  # (made a state by analyze)
+        }))
     return bores
 
 
-def _plane_width(aag, loc, direction, fid):
-    """Radial width of an annular plane perpendicular to the axis."""
-    dv = gp_Vec(direction)
-    radii = []
-    for p in boundary_points(aag.face(fid)):
-        v = gp_Vec(loc, p)
-        radii.append(v.Subtracted(dv.Multiplied(v.Dot(dv))).Magnitude())
-    return max(radii) - min(radii)
 
 
-def analyze(aag):
+def analyze(aag, meshes):
     """Returns (type, lathe features, faces they own, turning profile) for a
-    body; type is CNC_MILLING with no features or profile when the body is
-    not turned."""
+    body (meshes: its export.face_meshes); type is CNC_MILLING with no
+    features or profile when the body is not turned."""
     axes = candidate_axes(aag)
     if not axes:
         return "CNC_MILLING", {}, set(), None
@@ -302,6 +277,15 @@ def analyze(aag):
     def ext(cat):
         return sorted(f for f in outer if cats[f] == cat)
 
+    # Maximum states run along the axis as first found (before the front is
+    # chosen), as the SDK measures them.
+    for comp, bore in bores:
+        z0, z1 = bore["maximumState"][1:]
+        bore["maximumState"] = envelope.maximum_state(
+            aag, meshes, comp, cats, loc, direction, z0, z1, bore["maximumState"][0])
+    turned_state = envelope.maximum_state(
+        aag, meshes, aag.ids(), cats, loc, direction, z_lo, z_hi, 2 * rmax)
+
     profile = turning.build(aag.solid, loc, direction, {f: aag.kinds[f] for f in cats})
     if profile is not None:
         direction = profile.direction  # front first, as the SDK orients it
@@ -311,8 +295,8 @@ def analyze(aag):
         "turnTapers": ext("taper"),
         "turnContours": ext("contour"),
         "turnFaces": sorted(turn_planes),
-        "bores": bores,
-        "maximumTurnedState": {"maxDiameter": 2 * rmax, "length": z_hi - z_lo},
+        "bores": [bore for _, bore in bores],
+        "maximumTurnedState": turned_state,
         "nvFeatures": profile.features() if profile is not None else
         {"segments": [], "nvSteps": [], "nvBores": [], "nvGrooves": []},
     }

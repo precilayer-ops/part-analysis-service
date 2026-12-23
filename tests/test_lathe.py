@@ -42,6 +42,27 @@ def test_pure_turned_part():
     assert res["unrecognized"] == []
 
 
+def test_maximum_states():
+    f = body(stepped_shaft_with_bore())["features"]
+    # 100 stations along the axis (as first found, +x); a run of one
+    # diameter keeps its ends, and the step falls between two stations.
+    step = 50 / 99
+    turned = f["maximumTurnedState"]
+    assert sum(turned["contourPointsXZ"], []) == pytest.approx(
+        [20, 0, 20, 59 * step, 12, 60 * step, 12, 50])
+    ramp = math.hypot(4, step)
+    assert turned["contourLength"] == pytest.approx(10 + 59 * step + ramp + 39 * step + 6)
+    volume = (math.pi * 100 * 59 * step + math.pi * step * (100 + 60 + 36) / 3
+              + math.pi * 36 * 39 * step)
+    assert turned["volume"] == pytest.approx(volume)
+    (bore,) = f["bores"]
+    state = bore["maximumState"]
+    assert sum(state["contourPointsXZ"], []) == pytest.approx([6, 0, 6, 15], abs=1e-6)
+    assert state["volume"] == pytest.approx(math.pi * 9 * 15)
+    assert state["contourLength"] == pytest.approx(3 + 15 + 3)
+    assert state["centerOfMassZ"] == pytest.approx(7.5)
+
+
 def cells(nv):
     return sorted((kind, c["basicPosition"], round(c["volume"], 2))
                   for kind in ("nvSteps", "nvGrooves", "nvBores") for c in nv[kind])
