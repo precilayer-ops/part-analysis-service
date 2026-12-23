@@ -104,12 +104,16 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | `maximumTurnedState` (maxDiameter, length) | 11/11 | 11/11 |
 | `features.filletChains` | 55/59 (+4) | 4/4 (+12) |
 | `features.chamferChains` (same faces) | 179 of 244 (+65) | 96 of 97 (+19) |
-| milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 30, 39, 42, 39, 42 of 43 | 28, 36, 37, 39, 37 of 40 |
-| `prismaticMilling` pockets with exact face sets | 87/131 (+79 extra) | 51/69 (+25) |
+| milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 34, 39, 43, 40, 43 of 43 | 31, 38, 37, 38, 38 of 40 |
+| `prismaticMilling` pockets with exact face sets | 89/131 (+67 extra) | 55/69 (+20) |
+| pocket count as the app stores it (feeds `no_of_features`) | 40/43 | 36/40 |
 
 Milling: faces joined by concave edges form pockets; a step of two planes
-is a shoulder when the tool reaches both faces, end milling when only the
-floor is reachable (rays cast along each face normal). Remaining gaps:
+is a shoulder when the tool reaches both faces and neither has another
+concave edge (else it is a pocket), end milling when only the floor is
+reachable (rays cast along each face normal). A cut through the part is
+machined along its through direction, plus a floor's normal only when the
+floor has walls on both sides (a channel, not an open step). Remaining gaps:
 through-profiles joined by convex edges, small outer rounds at notch ends,
 and `milledFaces3Axes` (not read by the app) is not produced.
 

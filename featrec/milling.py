@@ -248,6 +248,10 @@ def _axes(aag, rays, group):
     options = [_normal(aag, f) for f in floors if rays.reachable(aag, f, _normal(aag, f))]
     through = _through_axis(aag, group)
     if through is not None:
+        # In a cut through the part, a floor counts only as the bottom of a
+        # channel (walls on both sides), not of an open step.
+        options = [a for a in options if sum(
+            1 for f in group if aag.kinds[f] == geom.PLANE and _parallel(aag, f, a)) >= 2]
         options.append(through)
     axes, covered = [], set()
     for axis in options:
@@ -309,12 +313,15 @@ def _shoulder_side(aag, fid):
 
 
 def _is_step(aag, group):
+    """Two planes meeting in a concave edge, with no other concave edge (a
+    floor bounded by more walls, even of holes or chamfers, is a pocket)."""
     if len(group) != 2:
         return False
     a, b = sorted(group)
     link = aag.neighbors(a).get(b)
     return (aag.kinds[a] == aag.kinds[b] == geom.PLANE
-            and link is not None and link.kind == CONCAVE)
+            and link is not None and link.kind == CONCAVE
+            and all(sum(lk.kind == CONCAVE for lk in aag.neighbors(f).values()) == 1 for f in (a, b)))
 
 
 def recognize(aag, box, exclude, chamfer_faces):

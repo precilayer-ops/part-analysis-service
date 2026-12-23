@@ -94,7 +94,9 @@ are not just fitted to the first set.
 
 1. `semanticCodes.warnings` (61/81 parts matched; now 72/81 with the DFM
    thickness/clearance rule; left: 2201-2203 on 4 parts, 4 thin-area misses).
-2. Pocket (`prismaticMilling`) areas (56/81) and counts (72/81).
+2. Pocket (`prismaticMilling`) areas (56/81) and counts (72/81); now 63/81
+   and 74/81. Left: grouping differences on dense parts (1156, 229, 335,
+   433) and faces the image calls chamfers (1083, 1106: see item 6).
 3. `_turning.glb` for lathe parts (missing on 20 parts).
 4. `nvFeatures` contents, mainly `nvGrooves` (74/81).
 5. Lathe `shafts` (79/81), bore threads, `maximumTurnedState` volume/contour.
