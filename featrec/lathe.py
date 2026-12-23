@@ -158,6 +158,23 @@ def _internal(aag, fid, loc, direction):
     return radial.Subtracted(dv.Multiplied(radial.Dot(dv))).Dot(n) < 0
 
 
+def _face_groove_walls(aag, loc, direction, cats, internal, z_lo, z_hi):
+    """Outward-facing faces reaching an end of the part inside a bore wall
+    (the inner wall of a groove in an end face): the SDK counts them with
+    the bore. (Inside a bore away from the ends they stay turned.)"""
+    walls = [radial_extent(aag, loc, direction, [g]) for g in internal]
+    out = set()
+    for f, c in cats.items():
+        if c == "face" or f in internal:
+            continue
+        r, z0, z1 = radial_extent(aag, loc, direction, [f])
+        if min(abs(z0 - z_lo), abs(z1 - z_hi)) > 1e-3:
+            continue
+        if any(rg > r + 1e-6 and min(z1, b) - max(z0, a) > 1e-6 for rg, a, b in walls):
+            out.add(f)
+    return out
+
+
 def _split_planes(aag, cats, internal):
     """Perpendicular planes are turn faces or bore faces, or neither (milled steps)."""
     revolved = {f for f, c in cats.items() if c != "face"}
@@ -168,7 +185,8 @@ def _split_planes(aag, cats, internal):
         links = aag.neighbors(f)
         if not any(n in revolved for n in links):
             continue
-        if any(l.kind == CONCAVE and n in internal for n, l in links.items()):
+        if (any(l.kind == CONCAVE and n in internal for n, l in links.items())
+                or all(n in internal for n in links if n in revolved)):
             bore.add(f)
         elif not any(l.kind == CONCAVE and n not in revolved for n, l in links.items()):
             turn.add(f)
@@ -266,6 +284,7 @@ def analyze(aag):
     loc, direction, cats = best["loc"], best["dir"], best["cats"]
     rmax, z_lo, z_hi = radial_extent(aag, loc, direction)
     internal = {f for f, c in cats.items() if c != "face" and _internal(aag, f, loc, direction)}
+    internal |= _face_groove_walls(aag, loc, direction, cats, internal, z_lo, z_hi)
     outer = [f for f, c in cats.items() if c != "face" and f not in internal]
     outer_r = max((radial_extent(aag, loc, direction, [f])[0] for f in outer), default=0.0)
     if (rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax

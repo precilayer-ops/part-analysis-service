@@ -42,6 +42,7 @@ from . import geom
 
 TOL = 1e-6  # mm: points closer than this are the same
 FULL_TURN = 2 * math.pi - 1e-3
+SMOOTH = 1.0  # degrees: a join turning less than this is not a corner
 FLAT = 1e-9  # a segment whose R changes less than this (relative) is horizontal
 # ...and one whose L changes less than this per unit of R is vertical (the SDK
 # calls near-planes vertical, but keeps near-cylinders angled).
@@ -57,6 +58,11 @@ def _perpendicular(d):
     a = min((abs(d.X()), gp_Dir(1, 0, 0)), (abs(d.Y()), gp_Dir(0, 1, 0)),
             (abs(d.Z()), gp_Dir(0, 0, 1)), key=lambda t: t[0])[1]
     return gp_Vec(d).Crossed(gp_Vec(a)).Normalized()
+
+
+def _turn(a, b):
+    """Absolute change of direction between two headings, in degrees."""
+    return abs((b - a + 180.0) % 360.0 - 180.0)
 
 
 class _Seg:
@@ -155,8 +161,9 @@ def _edge_seg(edge, face_id):
         c = curve.Circle()
         pm = curve.Value((t0 + t1) / 2)
         centre = (c.Location().X(), c.Location().Y())
+        # Counter-clockwise when the arc bulges to the right of its chord.
         cross = (pm.X() - a[0]) * (b[1] - a[1]) - (pm.Y() - a[1]) * (b[0] - a[0])
-        return _Seg(a, b, face_id, centre, c.Radius(), cross < 0)
+        return _Seg(a, b, face_id, centre, c.Radius(), cross > 0)
     return _Seg(a, b, face_id)  # lines (other curves, of faces not turned, as lines)
 
 
@@ -167,9 +174,12 @@ class Profile:
         xs = [p[0] for s in segs for p in (s.p0, s.p1)]
         self.x0, self.x1 = min(xs), max(xs)
         self.rmax = max(p[1] for s in segs for p in (s.p0, s.p1))
-        corners = [s.p0 for s in segs]  # (not the points arcs are split at)
-        self._split_arcs()
-        self.chords = self._chords(corners)
+        # Chords start at corners and at the ends of convex rounds, not where
+        # a concave round runs smoothly into its neighbours (the SDK keeps a
+        # rounded groove bottom in its groove).
+        self.chords = self._chords([b.p0 for a, b in zip(segs[-1:] + segs[:-1], segs)
+                                    if _turn(a.tangent(a.p1), b.tangent(b.p0)) > SMOOTH
+                                    or a.ccw or b.ccw])
         for x, y, x_end in self.chords:
             self._split_at((x_end, y))
         self._number()
@@ -182,14 +192,6 @@ class Profile:
             if math.dist(p, s.p0) > TOL and math.dist(p, s.p1) > TOL and s.on(p):
                 self.segs[i:i + 1] = list(s.split(p))
                 return
-
-    def _split_arcs(self):
-        """Arcs are split where their tangent is horizontal (as the SDK does)."""
-        for s in [s for s in self.segs if s.centre is not None]:
-            for a in (math.pi / 2, -math.pi / 2):
-                if s.contains_angle(a):
-                    self._split_at((s.centre[0] + s.radius * math.cos(a),
-                                    s.centre[1] + s.radius * math.sin(a)))
 
     def _inside(self, p):
         """True when p is in the material: crossings of the ray to +x, each
@@ -230,6 +232,13 @@ class Profile:
         """Ids counter-clockwise from the lowest point of the front end."""
         front = [i for i, s in enumerate(self.segs) if abs(s.p0[0] - self.x1) < TOL]
         start = min(front, key=lambda i: self.segs[i].p0[1]) if front else 0
+        # When the back end reaches lower, numbering starts at the back end
+        # with the segment arriving at its lowest point.
+        back = [i for i, s in enumerate(self.segs) if abs(s.p1[0] - self.x0) < TOL]
+        if back and front:
+            low = min(back, key=lambda i: self.segs[i].p1[1])
+            if self.segs[low].p1[1] < self.segs[start].p0[1] - TOL:
+                start = low
         self.segs = self.segs[start:] + self.segs[:start]
         for i, s in enumerate(self.segs, start=1):
             s.id = i
@@ -300,10 +309,19 @@ class Profile:
                 segs |= {s.id for s in self.segs if s.on(p)}
         # Inner when material lies above the cell (it is inside a bore).
         px = props.CentreOfMass().X()
-        inner = axis or any(hy > y1 - TOL for s in self.segs for hy in self._heights(s, px))
+        heights = [hy for s in self.segs for hy in self._heights(s, px)]
+        inner = axis or any(hy > y1 - TOL for hy in heights)
         position = [w for w, on in (("back", back), ("front", front)) if on]
+        if inner and any(hy < y0 + TOL for hy in heights) and position:
+            # Material above and below, open at an end: a face groove.
+            return self._record("nvGrooves", face, segs, position, props, (x0, y0, x1, y1))
         position.append("inner" if inner else "lateral")
         kind = "nvBores" if axis else "nvSteps" if (front or back) else "nvGrooves"
+        return self._record(kind, face, segs, position, props, (x0, y0, x1, y1))
+
+    def _record(self, kind, face, segs, position, props, box):
+        x0, y0, x1, y1 = box
+        area = props.Mass()
         rank = {s.id: k for k, s in enumerate(self.order)}
         return {
             "kind": kind,
@@ -339,7 +357,9 @@ class Profile:
         kind = self.kinds.get(s.face)
         out = {"segmentId": s.id}
         if s.centre is not None:
-            out["surfaceLineType"] = "circularConcave" if s.ccw else "circularConvex"
+            # Counter-clockwise (material on the left): the centre is in the
+            # material, a convex round.
+            out["surfaceLineType"] = "circularConvex" if s.ccw else "circularConcave"
         elif kind == geom.PLANE or abs(xb - xa) <= VERTICAL * abs(yb - ya):
             out["surfaceLineType"] = "straightVertical"
         elif kind == geom.CYLINDER or s.face is None or abs(yb - ya) < FLAT * span:
@@ -373,7 +393,7 @@ class Profile:
             def tangent(p):
                 a = s.tangent(p)
                 return 180.0 if abs(math.sin(math.radians(a))) < 1e-9 else a
-            out.update({"Rsl": s.radius if s.ccw else -s.radius,
+            out.update({"Rsl": -s.radius if s.ccw else s.radius,
                         "Asl*": tangent(first), "Asl**": tangent(last)})
         return out
 
@@ -579,8 +599,9 @@ def _angles(solid, loc, direction, kinds):
 def build(solid, loc, direction, kinds):
     """The turning profile, or None when no section can be made. The axis
     is oriented so that the front (larger L) is the end whose end face
-    reaches the smaller radius (as the SDK orients it). kinds: {face id:
-    surface kind} of the turned faces."""
+    reaches the smaller outer radius, or with equal ones the end face
+    reaching less far in (as the SDK orients it). kinds: {face id: surface
+    kind} of the turned faces."""
     for attempt in range(2):
         found = None
         for angle in _angles(solid, loc, direction, kinds):
@@ -597,9 +618,13 @@ def build(solid, loc, direction, kinds):
         xs = [p[0] for s in segs for p in (s.p0, s.p1)]
         x0, x1 = min(xs), max(xs)
 
-        def end_radius(x):
-            return max((p[1] for s in segs for p in (s.p0, s.p1) if abs(p[0] - x) < TOL), default=0.0)
-        if attempt == 0 and end_radius(x1) > end_radius(x0) + TOL:
+        def end_radii(x):
+            rs = [p[1] for s in segs for p in (s.p0, s.p1) if abs(p[0] - x) < TOL] or [0.0]
+            return max(rs), min(rs)
+
+        (front_max, front_min), (back_max, back_min) = end_radii(x1), end_radii(x0)
+        if attempt == 0 and (front_max > back_max + TOL
+                             or (abs(front_max - back_max) <= TOL and front_min < back_min - TOL)):
             direction = direction.Reversed()
             continue
         profile = Profile(segs, face, trsf, direction, kinds)
