@@ -1,7 +1,7 @@
 """Output files next to the JSON, named as the Quaoar SDK names them:
 <name>.png (snapshot), <name>_<part>_<body>.glb (mesh, one primitive per
 face), <name>_<part>_<body>_colored.glb (faces colored by feature) and
-<name>_<part>_<body>_dfm.glb (DFM results; empty, as DFM does not run)."""
+<name>_<part>_<body>_dfm.glb (the DFM thickness and clearance issues)."""
 import json
 import struct
 
@@ -203,41 +203,47 @@ def write_glb(path, meshes, name, colors=None):
     _write_glb_file(path, doc, body)
 
 
-# Turning cell colors, as the SDK draws them.
+# Turning cell colors and DFM issue colors, as the SDK draws them.
 CELL_COLORS = {"profile": (1.0, 1.0, 1.0), "nvStep": (0.451, 0.569, 0.745),
                "nvGroove": (0.784, 0.353, 0.980), "nvHole": (1.0, 0.667, 0.784)}
+DFM_COLORS = {"Thickness issues": (1.0, 0.0, 0.0), "Clearance issues": (1.0, 0.0, 0.0)}
 
 
-def write_cells_glb(path, groups):
-    """The turning GLB: under a node "cells", one mesh per group [(name,
-    [(positions, normals, triangles)])], each in its CELL_COLORS material."""
+def write_groups_glb(path, root, groups, colors):
+    """A node root with one mesh per group [(name, [(positions, normals,
+    triangles)])] under it, each in the material of its color (colors:
+    {name: rgb}; groups of one color share it). No groups: the root alone.
+    The turning GLB (root "cells") and the DFM GLB (root "DFM Analysis")."""
+    if not groups:
+        doc = {"asset": {"generator": GENERATOR, "version": "2.0"}, "scene": 0,
+               "scenes": [{"nodes": [0]}], "nodes": [{"name": root}], "meshes": [],
+               "accessors": [], "bufferViews": [], "buffers": [{"byteLength": 0}]}
+        _write_glb_file(path, doc, b"")
+        return
     accessors, views, body, primitives = _buffers([m for _, meshes in groups for m in meshes])
-    meshes, at = [], 0
-    for k, (name, group) in enumerate(groups):
+    meshes, materials, material_of, at = [], [], {}, 0
+    for name, group in groups:
+        rgb = colors[name]
+        if rgb not in material_of:
+            material_of[rgb] = len(materials)
+            materials.append(_material(rgb, len(materials)))
         for prim in primitives[at:at + len(group)]:
-            prim["material"] = k
+            prim["material"] = material_of[rgb]
         meshes.append({"name": name, "primitives": primitives[at:at + len(group)]})
         at += len(group)
     doc = {
         "asset": {"generator": GENERATOR, "version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
-        "nodes": [{"children": list(range(1, len(groups) + 1)), "name": "cells"}]
+        "nodes": [{"children": list(range(1, len(groups) + 1)), "name": root}]
         + [{"mesh": k, "name": name} for k, (name, _) in enumerate(groups)],
         "meshes": meshes,
-        "materials": [_material(CELL_COLORS[name], k) for k, (name, _) in enumerate(groups)],
+        "materials": materials,
         "accessors": accessors,
         "bufferViews": views,
         "buffers": [{"byteLength": len(body)}],
     }
     _write_glb_file(path, doc, body)
-
-
-def write_empty_glb(path, name):
-    doc = {"asset": {"generator": GENERATOR, "version": "2.0"}, "scene": 0,
-           "scenes": [{"nodes": [0]}], "nodes": [{"name": name}], "meshes": [],
-           "accessors": [], "bufferViews": [], "buffers": [{"byteLength": 0}]}
-    _write_glb_file(path, doc, b"")
 
 
 def _write_glb_file(path, doc, body):

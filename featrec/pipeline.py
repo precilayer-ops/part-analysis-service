@@ -90,8 +90,10 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
         for index, solid in enumerate(part["solids"], start=1):
             profile, body, meshes = inspect_body(solid)
             bodies.append(body)
+            issues = []
             if raycast.available:  # the compiled ray caster (see featrec/raycast.c)
-                body["dfm"].update(dfm.analyze(meshes))
+                result, issues = dfm.analyze(meshes)
+                body["dfm"].update(result)
                 body["semanticCodes"]["warnings"] += dfm.warnings(body["dfm"])
             if not body["semanticCodes"]["warnings"]:
                 del body["semanticCodes"]
@@ -100,9 +102,9 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
                 stem = export.body_file_stem(out_stem, part["id"], index)
                 if gltf:
                     export.write_glb(f"{stem}.glb", meshes, "SOLID")
-                    export.write_empty_glb(f"{stem}_dfm.glb", "DFM Analysis")
+                    export.write_groups_glb(f"{stem}_dfm.glb", "DFM Analysis", issues, export.DFM_COLORS)
                     if profile is not None:
-                        export.write_cells_glb(f"{stem}_turning.glb", profile.meshes())
+                        export.write_groups_glb(f"{stem}_turning.glb", "cells", profile.meshes(), export.CELL_COLORS)
                 if gltf_colors:
                     export.write_glb(f"{stem}_colored.glb", meshes, "Featured solid",
                                      export.face_colors(body["features"]))

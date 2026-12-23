@@ -1,13 +1,15 @@
 """DFM checks, as the SDK reports them in body["dfm"]: accessibility (from
 the face graph) and thickness and clearance (from the mesh).
 
-The body's mesh (the one written to the GLB files) is sampled about every
-SAMPLE_FRACTION of its bounding-box diagonal (the SDK meshes elements of
-1/1000 to 1/100 of the diagonal), at least once per mesh triangle. From
-every sample a ray goes inward (thickness: distance to the other side of the
-material) and outward (clearance: distance to the next
-wall of the part); min and max are taken over the samples that hit, and
-"area" is the area of the samples below the reference value."""
+The body's mesh (the one written to the GLB files) is cut into pieces about
+SAMPLE_FRACTION of its bounding-box diagonal across (the SDK meshes elements
+of 1/1000 to 1/100 of the diagonal), with one sample in each. From every
+sample a ray goes inward (thickness: distance to the other side of the
+material) and outward (clearance: distance to the next wall of the part);
+min and max are taken over the samples that hit, and "area" is the area of
+the pieces whose sample is below the reference value. Those pieces are the
+DFM GLB's "Thickness issues" and "Clearance issues", as in the SDK's, whose
+area is the reported area."""
 import math
 
 import numpy as np
@@ -37,24 +39,52 @@ def _merge(meshes):
 
 
 def samples(points, normals, triangles, spacing):
-    """Sample points spread over the mesh, about one per spacing x spacing
-    of area and at least one per triangle (the centroid). Points inside a
-    triangle follow a low-discrepancy sequence. Returns positions, unit
-    normals (interpolated from the vertex normals) and the area each stands for."""
+    """Sample points spread over the mesh: each triangle is cut into k x k
+    equal pieces about spacing across (k = 1 for small triangles), with one
+    sample per piece, at a point of a low-discrepancy sequence inside it (the
+    centroid when k = 1). Returns the pieces' corners (n x 3 x 3), the
+    samples' positions and unit normals (interpolated from the vertex
+    normals) and the pieces' areas."""
     a, b, c = (points[triangles[:, i]] for i in range(3))
     area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
-    count = np.maximum(np.ceil(area / spacing ** 2), 1).astype(np.int64)
-    tri = np.repeat(np.arange(len(triangles)), count)
-    j = np.arange(len(tri)) - np.repeat(np.cumsum(count) - count, count)
-    # R2 sequence mapped uniformly onto the triangle; one sample = centroid.
-    r1, r2 = ((j + 0.5) * R2_A) % 1.0, ((j + 0.5) * R2_B) % 1.0
-    root = np.sqrt(r1)
-    w = np.stack([1 - root, root * (1 - r2), root * r2], axis=1)
-    w[count[tri] == 1] = 1 / 3
-    centres = sum(w[:, [i]] * (a, b, c)[i][tri] for i in range(3))
-    n = sum(w[:, [i]] * normals[triangles[tri, i]] for i in range(3))
-    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-30)[:, None]
-    return centres, n, (area / count)[tri]
+    k = np.maximum(np.ceil(np.sqrt(area) / spacing), 1).astype(np.int64)
+    corners, centres, dirs, areas = [], [], [], []
+    for kk in np.unique(k):
+        sel = np.nonzero(k == kk)[0]
+        g = _grid(int(kk))  # pieces x corners x weights
+        if kk == 1:
+            inner = np.full((1, 3), 1 / 3)
+        else:  # R2 sequence mapped uniformly onto each piece
+            j = np.arange(len(g)) + 0.5
+            root = np.sqrt((j * R2_A) % 1.0)
+            r2 = (j * R2_B) % 1.0
+            inner = np.stack([1 - root, root * (1 - r2), root * r2], axis=1)
+        wp = np.einsum("pc,pcw->pw", inner, g)  # each sample's weights on its triangle
+        tri_pts, tri_nrm = np.stack([a[sel], b[sel], c[sel]], axis=1), normals[triangles[sel]]
+        corners.append(np.einsum("pcw,mwx->mpcx", g, tri_pts).reshape(-1, 3, 3))
+        centres.append(np.einsum("pw,mwx->mpx", wp, tri_pts).reshape(-1, 3))
+        dirs.append(_unit(np.einsum("pw,mwx->mpx", wp, tri_nrm)).reshape(-1, 3))
+        areas.append(np.repeat(area[sel] / kk ** 2, kk ** 2))
+    return np.concatenate(corners), np.concatenate(centres), np.concatenate(dirs), np.concatenate(areas)
+
+
+def _grid(k):
+    """Barycentric weights (k * k, 3 corners, 3) of a triangle cut into
+    k x k equal triangles, all turned as the triangle is: row i (from the
+    first corner), then j, an upright piece and (but last in the row) the one
+    upside down after it."""
+    tris = []
+    for i in range(k):
+        for j in range(k - i):
+            tris.append(((i, j), (i + 1, j), (i, j + 1)))
+            if j < k - i - 1:
+                tris.append(((i + 1, j), (i + 1, j + 1), (i, j + 1)))
+    uv = np.array(tris, float) / k
+    return np.concatenate([1 - uv.sum(axis=-1, keepdims=True), uv], axis=-1)
+
+
+def _unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-30)
 
 
 def _summary(dist, area, ref, kind):
@@ -69,21 +99,29 @@ def _summary(dist, area, ref, kind):
 
 
 def analyze(meshes):
-    """{"thicknessAnalysis": ..., "clearanceAnalysis": ...} for a body, from
-    its face meshes (export.face_meshes)."""
+    """({"thicknessAnalysis": ..., "clearanceAnalysis": ...}, issues) for a
+    body, from its face meshes (export.face_meshes). issues: the DFM GLB's
+    groups [(name, [(positions, normals, triangles)])], those with samples below."""
     points, normals, triangles = _merge(meshes)
     if not len(triangles):
         return {"thicknessAnalysis": _summary(np.zeros(0), np.zeros(0), REF_THICKNESS, "Thickness"),
-                "clearanceAnalysis": _summary(np.zeros(0), np.zeros(0), REF_CLEARANCE, "Clearance")}
+                "clearanceAnalysis": _summary(np.zeros(0), np.zeros(0), REF_CLEARANCE, "Clearance")}, []
     diag = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
-    centres, dirs, area = samples(points, normals, triangles, SAMPLE_FRACTION * diag)
+    corners, centres, dirs, area = samples(points, normals, triangles, SAMPLE_FRACTION * diag)
     dist, _ = raycast.nearest_hits(points[triangles], np.concatenate([centres, centres]),
                                    np.concatenate([-dirs, dirs]), RAY_EPS * diag)
     n = len(centres)
+    issues = []
+    for name, below in (("Thickness issues", dist[:n] < REF_THICKNESS),
+                        ("Clearance issues", dist[n:] < REF_CLEARANCE)):
+        if below.any():
+            m = int(below.sum())
+            issues.append((name, [(corners[below].reshape(-1, 3), np.repeat(dirs[below], 3, axis=0),
+                                   np.arange(3 * m).reshape(m, 3))]))
     return {
         "thicknessAnalysis": _summary(dist[:n], area, REF_THICKNESS, "Thickness"),
         "clearanceAnalysis": _summary(dist[n:], area, REF_CLEARANCE, "Clearance"),
-    }
+    }, issues
 
 
 def warnings(result):
