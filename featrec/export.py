@@ -1,0 +1,389 @@
+"""Output files next to the JSON, named as the Quaoar SDK names them:
+<name>.png (snapshot), <name>_<part>_<body>.glb (mesh, one primitive per
+face), <name>_<part>_<body>_colored.glb (faces colored by feature) and
+<name>_<part>_<body>_dfm.glb (DFM results; empty, as DFM does not run)."""
+import json
+import struct
+
+import numpy as np
+from OCP.BRep import BRep_Tool
+from OCP.BRepLib import BRepLib_ToolTriangulatedShape
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepTools import BRepTools
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
+from OCP.TopExp import TopExp
+from OCP.TopLoc import TopLoc_Location
+from OCP.TopTools import TopTools_IndexedMapOfShape
+from OCP.TopoDS import TopoDS
+from PIL import Image
+
+MESH_DEFLECTION = 0.1  # mm
+MESH_ANGLE = 0.5  # rad
+GENERATOR = "8xParts Feature Recognition"
+
+# Face colors of the colored GLB (sRGB 0-255), by feature, as the SDK uses them.
+GRAY = (180, 180, 180)  # not part of any feature
+COLORS = {
+    "chamfer": (20, 100, 250),
+    "sideMilling": (30, 150, 80),
+    "prismaticMilling": (20, 100, 40),
+    "shoulder": (160, 200, 50),
+    "hole": (150, 250, 50),
+    "flat": (60, 160, 30),  # free flats and end milling
+    "turnFaces": (15, 215, 190),
+    "turnDiameters": (0, 160, 230),
+    "turnTapers": (0, 100, 200),
+    "turnContours": (100, 160, 230),
+    "boreFaces": (160, 60, 250),
+    "boreDiameters": (230, 60, 230),
+    "boreTapers": (200, 60, 220),
+    # Assumption: no reference part has a bore contour; shown like diameters.
+    "boreContours": (230, 60, 230),
+    "fillet": (180, 180, 110),
+}
+
+IMAGE_SIZE = 600
+IMAGE_MARGIN = 0.045  # fraction of the image left free on each side
+VIEW = np.array([1.0, -1.0, 1.0]) / np.sqrt(3.0)  # towards the eye (isometric)
+# Gray level = SHADE_AMBIENT + SHADE_DIFFUSE * |normal . VIEW| (a headlight),
+# fitted to the reference snapshots; face boundaries are drawn EDGE_GRAY.
+SHADE_AMBIENT = 106.6
+SHADE_DIFFUSE = 125.5
+EDGE_GRAY = 229
+EDGE_DEPTH_TOL = 0.5  # mm: edges show through this much of the surface in front
+
+
+def face_colors(features):
+    """{face id: color}; where features share a face the first rule wins."""
+    rules = [
+        ("chamfer", [f for c in features.get("chamferChains", []) for f in c["faceIds"]]),
+        ("sideMilling", [x["faceId"] for x in features.get("sideMilling", [])]),
+        ("prismaticMilling", [f for p in features.get("prismaticMilling", []) for f in p["faceIds"]]),
+        ("shoulder", [x["faceId"] for s in features.get("shoulders", [])
+                      for x in s["primary"]["faces"] + s["secondary"]["faces"]]),
+        ("hole", [f for h in features.get("holes", []) for f in h["faceIds"]]),
+        ("flat", [x["faceId"] for k in ("freeFlat", "endMilling") for x in features.get(k, [])]),
+    ]
+    rules += [(k, features.get(k, [])) for k in
+              ("turnFaces", "turnDiameters", "turnTapers", "turnContours")]
+    rules += [(k, [f for b in features.get("bores", []) for f in b[k]]) for k in
+              ("boreFaces", "boreDiameters", "boreTapers", "boreContours")]
+    rules.append(("fillet", [f for c in features.get("filletChains", []) for f in c["faceIds"]]))
+    colors = {}
+    for name, faces in rules:
+        for f in faces:
+            colors.setdefault(f, COLORS[name])
+    return colors
+
+
+def _gltf_axes(a):
+    """OCCT is Z-up, glTF is Y-up: (x, y, z) -> (x, z, -y)."""
+    return np.stack([a[:, 0], a[:, 2], -a[:, 1]], axis=1)
+
+
+def face_meshes(solid):
+    """Per face (in face-id order): positions, normals (both N x 3, OCCT
+    axes) and triangles (M x 3 indices, counter-clockwise seen from outside).
+    Replaces any finer mesh already on the solid."""
+    BRepTools.Clean_s(solid)
+    BRepMesh_IncrementalMesh(solid, MESH_DEFLECTION, False, MESH_ANGLE, True)
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
+    out = []
+    for i in range(1, faces.Extent() + 1):
+        face = TopoDS.Face_s(faces.FindKey(i))
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is None:
+            out.append((np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.uint32)))
+            continue
+        BRepLib_ToolTriangulatedShape.ComputeNormals_s(face, tri)
+        trsf = loc.Transformation()
+        pts, nrm = [], []
+        for k in range(1, tri.NbNodes() + 1):
+            pts.append(tri.Node(k).Transformed(trsf).Coord())
+            nrm.append(tri.Normal(k).Transformed(trsf).Coord())
+        tris = np.array([tri.Triangle(k).Get() for k in range(1, tri.NbTriangles() + 1)],
+                        dtype=np.uint32) - 1
+        nrm = np.array(nrm)
+        if face.Orientation() == TopAbs_REVERSED:
+            tris = tris[:, ::-1]
+            nrm = -nrm
+        out.append((np.array(pts), nrm, np.ascontiguousarray(tris)))
+    return out
+
+
+def _pad4(b, fill=b"\0"):
+    return b + fill * (-len(b) % 4)
+
+
+def write_glb(path, meshes, name, colors=None):
+    """One mesh, one triangle primitive per face. With colors ({face id:
+    rgb}), each primitive gets the material of its color and is named
+    Face_<id>."""
+    pos = [_gltf_axes(p).astype(np.float32) if len(p) else np.zeros((0, 3), np.float32)
+           for p, _, _ in meshes]
+    nrm = [_gltf_axes(n).astype(np.float32) if len(n) else np.zeros((0, 3), np.float32)
+           for _, n, _ in meshes]
+    idx = []
+    for p, (_, _, t) in zip(pos, meshes):
+        kind = np.uint16 if len(p) < 65536 else np.uint32
+        idx.append(t.astype(kind).ravel())
+    pos_bytes = b"".join(p.tobytes() for p in pos)
+    nrm_bytes = b"".join(n.tobytes() for n in nrm)
+    idx_parts, offsets, at = [], [], 0
+    for i in idx:
+        offsets.append(at)
+        data = _pad4(i.tobytes())
+        idx_parts.append(data)
+        at += len(data)
+    idx_bytes = b"".join(idx_parts)
+    n = len(meshes)
+    accessors, p_off = [], 0
+    for p in pos:
+        acc = {"bufferView": 0, "byteOffset": p_off, "componentType": 5126,
+               "count": len(p), "type": "VEC3"}
+        if len(p):
+            acc["min"] = p.min(axis=0).tolist()
+            acc["max"] = p.max(axis=0).tolist()
+        accessors.append(acc)
+        p_off += p.nbytes
+    n_off = 0
+    for v in nrm:
+        accessors.append({"bufferView": 1, "byteOffset": n_off, "componentType": 5126,
+                          "count": len(v), "type": "VEC3"})
+        n_off += v.nbytes
+    for i, off in zip(idx, offsets):
+        accessors.append({"bufferView": 2, "byteOffset": off,
+                          "componentType": 5123 if i.dtype == np.uint16 else 5125,
+                          "count": len(i), "type": "SCALAR"})
+    materials, material_of = [], {}
+    primitives = []
+    for k in range(n):
+        prim = {"attributes": {"NORMAL": n + k, "POSITION": k}, "indices": 2 * n + k, "mode": 4}
+        if colors is not None:
+            rgb = colors.get(k + 1, GRAY)
+            if rgb not in material_of:
+                material_of[rgb] = len(materials)
+                materials.append({"name": f"mat_{len(materials)}", "doubleSided": True,
+                                  "pbrMetallicRoughness": {
+                                      "baseColorFactor": [c / 255 for c in rgb] + [1.0]}})
+            prim["material"] = material_of[rgb]
+            prim["name"] = f"Face_{k + 1}"
+        primitives.append(prim)
+    body = pos_bytes + nrm_bytes + idx_bytes
+    doc = {
+        "asset": {"generator": GENERATOR, "version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": name}],
+        "meshes": [{"name": name, "primitives": primitives}],
+        "accessors": accessors,
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes), "byteStride": 12,
+             "target": 34962},
+            {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(nrm_bytes),
+             "byteStride": 12, "target": 34962},
+            {"buffer": 0, "byteOffset": len(pos_bytes) + len(nrm_bytes),
+             "byteLength": len(idx_bytes), "target": 34963},
+        ],
+        "buffers": [{"byteLength": len(body)}],
+    }
+    if materials:
+        doc["materials"] = materials
+    _write_glb_file(path, doc, body)
+
+
+def write_empty_glb(path, name):
+    doc = {"asset": {"generator": GENERATOR, "version": "2.0"}, "scene": 0,
+           "scenes": [{"nodes": [0]}], "nodes": [{"name": name}], "meshes": [],
+           "accessors": [], "bufferViews": [], "buffers": [{"byteLength": 0}]}
+    _write_glb_file(path, doc, b"")
+
+
+def _write_glb_file(path, doc, body):
+    js = _pad4(json.dumps(doc, separators=(",", ":")).encode(), b" ")
+    chunks = struct.pack("<II", len(js), 0x4E4F534A) + js
+    if body:
+        body = _pad4(body)
+        chunks += struct.pack("<II", len(body), 0x004E4942) + body
+    with open(path, "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, 12 + len(chunks)) + chunks)
+
+
+def edge_lines(solid):
+    """Face boundary edges as polylines on the solid's current mesh (OCCT
+    axes). Take them right after face_meshes: meshing another body that
+    shares edges with this one replaces their polylines."""
+    lines = []
+    edges = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(solid, TopAbs_EDGE, edges)
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
+    seen = set()
+    for i in range(1, faces.Extent() + 1):
+        face = TopoDS.Face_s(faces.FindKey(i))
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is None:
+            continue
+        trsf = loc.Transformation()
+        fe = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(face, TopAbs_EDGE, fe)
+        for j in range(1, fe.Extent() + 1):
+            edge = TopoDS.Edge_s(fe.FindKey(j))
+            eid = edges.FindIndex(edge)
+            if eid in seen:
+                continue
+            poly = BRep_Tool.PolygonOnTriangulation_s(edge, tri, loc)
+            if poly is None:
+                continue
+            seen.add(eid)
+            nodes = poly.Nodes()
+            lines.append(np.array([tri.Node(nodes.Value(k)).Transformed(trsf).Coord()
+                                   for k in range(nodes.Lower(), nodes.Upper() + 1)]))
+    return lines
+
+
+def _view_basis():
+    up = np.array([0.0, 0.0, 1.0])
+    right = np.cross(up, VIEW)
+    right /= np.linalg.norm(right)
+    return right, np.cross(VIEW, right)
+
+
+def _shade(normals):
+    """Gray level of a surface with the given unit normals (rows)."""
+    return np.clip(SHADE_AMBIENT + SHADE_DIFFUSE * np.abs(normals @ VIEW), 0, 255)
+
+
+
+
+def render_png(path, bodies):
+    """Isometric gray snapshot of the bodies ([(face_meshes, edge_lines)]),
+    face boundaries drawn as thin lines."""
+    right, up = _view_basis()
+    # Framing: the corners of the bodies' bounding box, centred, fill the
+    # image up to the margin (the silhouette is usually a little smaller).
+    pts = np.concatenate([p for meshes, _ in bodies for p, _, _ in meshes if len(p)] or
+                         [np.zeros((1, 3))])
+    (x0, y0, z0), (x1, y1, z1) = pts.min(axis=0), pts.max(axis=0)
+    corners = np.array([[x, y, z] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)])
+    sx, sy = corners @ right, corners @ up
+    span = max(sx.max() - sx.min(), sy.max() - sy.min(), 1e-9)
+    scale = IMAGE_SIZE * (1 - 2 * IMAGE_MARGIN) / span
+    cx, cy = (sx.max() + sx.min()) / 2, (sy.max() + sy.min()) / 2
+
+    def project(p):
+        return np.stack([(p @ right - cx) * scale + IMAGE_SIZE / 2,
+                         IMAGE_SIZE / 2 - (p @ up - cy) * scale,
+                         p @ VIEW], axis=1)
+
+    tris, shades = [], []
+    for meshes, _ in bodies:
+        for p, n, t in meshes:
+            if len(t):
+                tris.append(project(p)[t])
+                shades.append(_shade(n)[t])
+    image, depth = _rasterize(np.concatenate(tris) if tris else np.zeros((0, 3, 3)),
+                              np.concatenate(shades) if shades else np.zeros((0, 3)))
+    lines = [project(line) for _, body_lines in bodies for line in body_lines]
+    _draw_lines(image, depth, lines)
+    Image.fromarray(image.reshape(IMAGE_SIZE, IMAGE_SIZE).astype(np.uint8)).convert("RGB").save(path)
+
+
+RASTER_CHUNK = 1_000_000  # pixel samples evaluated per numpy batch (bounds memory)
+
+
+def _rasterize(tris, shades):
+    """Z-buffered, Gouraud-shaded triangles (T x 3 vertices of screen x, y
+    and depth; T x 3 vertex grays): every triangle is cut into the pixel
+    spans it covers on each row, so only covered pixels are evaluated, in
+    batches of about RASTER_CHUNK pixels. Returns the flat image and depth
+    buffers."""
+    size = IMAGE_SIZE
+    image = np.full(size * size, 255.0)
+    depth = np.full(size * size, -np.inf)
+    x, y = tris[:, :, 0], tris[:, :, 1]
+    area = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (y[:, 1] - y[:, 0]) * (x[:, 2] - x[:, 0])
+    ok = (np.abs(area) > 1e-12) & np.isfinite(tris).all(axis=(1, 2)) & np.isfinite(shades).all(axis=1)
+    tris, shades, area, x, y = tris[ok], shades[ok], area[ok], x[ok], y[ok]
+    # Rows whose pixel centres (r + 0.5) the triangle can cover.
+    r0 = np.clip(np.ceil(y.min(axis=1) - 0.5), 0, size).astype(int)
+    r1 = np.clip(np.floor(y.max(axis=1) - 0.5), -1, size - 1).astype(int)
+    nrows = np.maximum(r1 - r0 + 1, 0)
+    tri = np.repeat(np.arange(len(tris)), nrows)
+    if not len(tri):
+        return image, depth
+    row = r0[tri] + np.arange(len(tri)) - np.repeat(np.cumsum(nrows) - nrows, nrows)
+    yc = row + 0.5
+    # Where the row crosses each of the three edges.
+    xmin = np.full(len(tri), np.inf)
+    xmax = np.full(len(tri), -np.inf)
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        px, py = x[tri, i], y[tri, i]
+        qx, qy = x[tri, j], y[tri, j]
+        crosses = ((py - yc) * (qy - yc) <= 0) & (py != qy)
+        xs = px + (yc - py) * (qx - px) / np.where(crosses, qy - py, 1)
+        xmin = np.where(crosses, np.minimum(xmin, xs), xmin)
+        xmax = np.where(crosses, np.maximum(xmax, xs), xmax)
+    c0 = np.clip(np.ceil(xmin - 0.5), 0, size).astype(int)
+    c1 = np.clip(np.floor(xmax - 0.5), -1, size - 1).astype(int)
+    width = np.maximum(c1 - c0 + 1, 0)
+    # Batches of whole row spans, in triangle order.
+    batch = np.cumsum(width) // RASTER_CHUNK
+    for b in np.unique(batch):
+        rows = np.nonzero(batch == b)[0]
+        w = width[rows]
+        span = np.repeat(rows, w)
+        col = c0[span] + np.arange(len(span)) - np.repeat(np.cumsum(w) - w, w)
+        t = tri[span]
+        cx, cy = col + 0.5, row[span] + 0.5
+        ax, ay, bx, by, qx, qy = x[t, 0], y[t, 0], x[t, 1], y[t, 1], x[t, 2], y[t, 2]
+        w0 = ((bx - cx) * (qy - cy) - (by - cy) * (qx - cx)) / area[t]
+        w1 = ((qx - cx) * (ay - cy) - (qy - cy) * (ax - cx)) / area[t]
+        w2 = 1 - w0 - w1
+        zs = w0 * tris[t, 0, 2] + w1 * tris[t, 1, 2] + w2 * tris[t, 2, 2]
+        grays = w0 * shades[t, 0] + w1 * shades[t, 1] + w2 * shades[t, 2]
+        idx = row[span] * size + col
+        # Per pixel keep the nearest sample (on ties, the first triangle:
+        # earlier batches hold earlier triangles, so they win ties too).
+        sort = np.lexsort((-t, zs, idx))
+        idx, zs, grays = idx[sort], zs[sort], grays[sort]
+        last = np.r_[idx[1:] != idx[:-1], True]
+        idx, zs, grays = idx[last], zs[last], grays[last]
+        nearer = zs > depth[idx]
+        image[idx[nearer]] = grays[nearer]
+        depth[idx[nearer]] = zs[nearer]
+    return image, depth
+
+
+def _draw_lines(image, depth, lines):
+    """Polylines (screen x, y, depth) as one-pixel lines where they are not
+    hidden behind the surface by more than EDGE_DEPTH_TOL."""
+    segments = [np.stack([s[:-1], s[1:]], axis=1) for s in lines if len(s) > 1]
+    if not segments:
+        return
+    seg = np.concatenate(segments)
+    seg = seg[np.isfinite(seg).all(axis=(1, 2))]
+    # Segments longer than the image are clipped to it in steps (not pixels).
+    steps = np.minimum(np.maximum(np.abs(seg[:, 1, 0] - seg[:, 0, 0]),
+                                  np.abs(seg[:, 1, 1] - seg[:, 0, 1])), 4 * IMAGE_SIZE) + 1
+    steps = steps.astype(int)
+    batch = np.cumsum(steps + 1) // RASTER_CHUNK
+    for k in np.unique(batch):
+        part = batch == k
+        a, b, n = seg[part, 0], seg[part, 1], steps[part]
+        which = np.repeat(np.arange(len(n)), n + 1)
+        t = (np.arange(len(which)) - np.repeat(np.cumsum(n + 1) - (n + 1), n + 1)) \
+            / np.repeat(n, n + 1)
+        p = a[which] + (b[which] - a[which]) * t[:, None]
+        ok = (p[:, 0] >= 0) & (p[:, 1] >= 0) & (p[:, 0] < IMAGE_SIZE) & (p[:, 1] < IMAGE_SIZE)
+        p = p[ok]
+        flat = p[:, 1].astype(int) * IMAGE_SIZE + p[:, 0].astype(int)
+        visible = p[:, 2] >= depth[flat] - EDGE_DEPTH_TOL
+        image[flat[visible]] = EDGE_GRAY
+
+
+def body_file_stem(json_stem, part_id, body_index):
+    return f"{json_stem}_{part_id.replace(':', '-')}_{body_index}"

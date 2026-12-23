@@ -1,0 +1,146 @@
+"""Recognition on solids built in code, where the true features are known."""
+import math
+
+import pytest
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
+from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone,
+                             BRepPrimAPI_MakeCylinder)
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+from featrec.loader import extract_solids
+from featrec.pipeline import inspect_body
+
+DOWN = gp_Dir(0, 0, -1)
+
+
+def box(dx=60, dy=40, dz=20):
+    return BRepPrimAPI_MakeBox(dx, dy, dz).Shape()
+
+
+def cut(a, b):
+    return BRepAlgoAPI_Cut(a, b).Shape()
+
+
+def drill(x, y, top, radius, depth):
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, y, top + 1), DOWN), radius, depth + 1).Shape()
+
+
+def body(shape):
+    return inspect_body(extract_solids(shape)[0])
+
+
+def all_edges(shape):
+    exp, out = TopExp_Explorer(shape, TopAbs_EDGE), []
+    while exp.More():
+        out.append(TopoDS.Edge_s(exp.Current()))
+        exp.Next()
+    return out
+
+
+def test_plain_box_has_no_features():
+    res = body(box())
+    assert res["features"]["holes"] == []
+    assert res["features"]["filletChains"] == []
+    assert res["features"]["chamferChains"] == []
+    s = res["summary"]
+    assert (s["numFaces"], s["numEdges"], s["numVertices"]) == (6, 12, 8)
+    assert s["totalVolume"] == pytest.approx(60 * 40 * 20, rel=1e-6)
+    assert s["bboxDx"] == pytest.approx(60, abs=1e-3)
+    assert s["totalFaceArea"] == pytest.approx(2 * (60 * 40 + 60 * 20 + 40 * 20), rel=1e-6)
+
+
+def test_through_hole():
+    res = body(cut(box(), drill(30, 20, 20, 5, 25)))
+    (hole,) = res["features"]["holes"]
+    assert hole["through"]
+    assert hole["totalDepth"] == pytest.approx(20, abs=1e-3)
+    assert hole["bores"] == [{"diameter": pytest.approx(10), "depth": pytest.approx(20, abs=1e-3)}]
+    assert hole["counterbores"] == [] and hole["countersinks"] == []
+
+
+def test_blind_hole_with_flat_bottom():
+    res = body(cut(box(), drill(30, 20, 20, 4, 12)))
+    (hole,) = res["features"]["holes"]
+    assert not hole["through"]
+    assert hole["bores"][0]["diameter"] == pytest.approx(8)
+    assert hole["bores"][0]["depth"] == pytest.approx(12, abs=1e-3)
+    assert len(hole["faceIds"]) == 2  # wall + flat bottom
+
+
+def test_counterbored_hole():
+    shape = cut(cut(box(), drill(30, 20, 20, 3, 25)), drill(30, 20, 20, 5.5, 6))
+    (hole,) = body(shape)["features"]["holes"]
+    assert hole["bores"][0]["diameter"] == pytest.approx(6)
+    assert hole["counterbores"][0]["diameter"] == pytest.approx(11)
+    assert hole["counterbores"][0]["depth"] == pytest.approx(6, abs=1e-3)
+    assert hole["totalDepth"] == pytest.approx(20, abs=1e-3)
+
+
+def test_countersunk_hole():
+    # 90-degree countersink: cone radius 6 at the top face down to radius 3.
+    cone = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(30, 20, 23), DOWN), 9, 0, 9).Shape()
+    shape = cut(cut(box(), drill(30, 20, 20, 3, 25)), cone)
+    (hole,) = body(shape)["features"]["holes"]
+    (csk,) = hole["countersinks"]
+    assert csk["angle"] == pytest.approx(90, abs=0.1)
+    assert csk["diameter"] == pytest.approx(12, abs=1e-3)
+    assert hole["bores"][0]["diameter"] == pytest.approx(6)
+
+
+def test_two_separate_holes():
+    shape = cut(cut(box(), drill(15, 20, 20, 3, 25)), drill(45, 20, 20, 4, 25))
+    holes = body(shape)["features"]["holes"]
+    assert sorted(h["bores"][0]["diameter"] for h in holes) == pytest.approx([6, 8])
+
+
+def test_shaft_is_not_a_hole():
+    boss = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 20, 20), gp_Dir(0, 0, 1)), 5, 10).Shape()
+    res = body(BRepAlgoAPI_Fuse(box(), boss).Shape())
+    assert res["features"]["holes"] == []
+
+
+def test_filleted_box_edges():
+    shape = box()
+    mk = BRepFilletAPI_MakeFillet(shape)
+    for e in all_edges(shape):
+        mk.Add(2.0, e)
+    res = body(mk.Shape())
+    chains = res["features"]["filletChains"]
+    assert chains, "expected fillet chains"
+    assert all(c["radius"] == pytest.approx(2.0) for c in chains)
+    assert all(c["convex"] in (True, None) for c in chains)
+    assert res["features"]["holes"] == []
+    assert res["features"]["chamferChains"] == []
+
+
+def test_single_edge_fillet_length():
+    shape = box()
+    edge = next(e for e in all_edges(shape) if _is_x_edge_at(e, y=0, z=20))
+    mk = BRepFilletAPI_MakeFillet(shape)
+    mk.Add(3.0, edge)
+    (chain,) = body(mk.Shape())["features"]["filletChains"]
+    assert chain["radius"] == pytest.approx(3.0)
+    assert chain["totalLength"] == pytest.approx(60, abs=1e-3)
+
+
+def test_single_edge_chamfer():
+    shape = box()
+    edge = next(e for e in all_edges(shape) if _is_x_edge_at(e, y=0, z=20))
+    mk = BRepFilletAPI_MakeChamfer(shape)
+    mk.Add(2.0, edge)
+    res = body(mk.Shape())
+    (chain,) = res["features"]["chamferChains"]
+    assert chain["maxWidth"] == pytest.approx(2.0 * math.sqrt(2), abs=1e-3)
+    assert chain["totalLength"] == pytest.approx(60, abs=1e-3)
+    assert res["features"]["filletChains"] == []
+
+
+def _is_x_edge_at(edge, y, z):
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    c = BRepAdaptor_Curve(edge)
+    a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+    return all(abs(p.Y() - y) < 1e-6 and abs(p.Z() - z) < 1e-6 for p in (a, b))

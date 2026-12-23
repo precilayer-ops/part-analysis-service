@@ -1,0 +1,294 @@
+"""Lathe analysis: the main turning axis, turned faces around it, axial bores
+and the maximum turned state (the envelope a lathe must start from)."""
+import math
+
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Torus
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+from OCP.gp import gp_Vec
+
+from . import geom
+from .aag import CONCAVE, SMOOTH
+
+ANG_TOL = math.radians(0.5)
+# A body is turned when its outer turned faces reach at least this share of
+# its max radius about the axis (lathe parts: 0.63-1.0, milled: 0-0.14).
+TURNED_RADIUS_RATIO = 0.5
+# ...and at least one of them goes all the way round the axis.
+FULL_TURN = 2 * math.pi - math.radians(2.0)
+# Thin disks (length/diameter below this) are milled. Tentative: the reference
+# data has a milled disk at 0.13 and a turned one at 0.24.
+MIN_LENGTH_TO_DIAMETER = 0.2
+EDGE_SAMPLES = 24
+
+
+def revolution_axis(face):
+    """(location, direction) for faces of revolution; None for other faces."""
+    surf = BRepAdaptor_Surface(face)
+    kind = surf.GetType()
+    if kind == GeomAbs_Cylinder:
+        ax = surf.Cylinder().Axis()
+    elif kind == GeomAbs_Cone:
+        ax = surf.Cone().Axis()
+    elif kind == GeomAbs_Torus:
+        ax = surf.Torus().Axis()
+    elif kind == GeomAbs_Sphere:
+        ax = surf.Sphere().Position().Axis()
+    else:
+        return None
+    return ax.Location(), ax.Direction()
+
+
+def _on_axis(loc, direction, face_axis, lin_tol=1e-3):
+    """True when a face's revolution axis coincides with the given axis."""
+    floc, fdir = face_axis
+    if not fdir.IsParallel(direction, ANG_TOL):
+        return False
+    v = gp_Vec(loc, floc)
+    dv = gp_Vec(direction)
+    return v.Subtracted(dv.Multiplied(v.Dot(dv))).Magnitude() < lin_tol
+
+
+def _is_sphere_on_axis(face, loc, direction):
+    surf = BRepAdaptor_Surface(face)
+    c = surf.Sphere().Location()
+    v = gp_Vec(loc, c)
+    dv = gp_Vec(direction)
+    return v.Subtracted(dv.Multiplied(v.Dot(dv))).Magnitude() < 1e-3
+
+
+def _plane_normal(face):
+    surf = BRepAdaptor_Surface(face)
+    return surf.Plane().Axis().Direction()
+
+
+def classify_faces(aag, loc, direction):
+    """Splits faces into turned (revolved about the axis, or planes
+    perpendicular to it) and the rest. Returns {fid: category}."""
+    cats = {}
+    for fid in aag.ids():
+        face = aag.face(fid)
+        kind = aag.kinds[fid]
+        if kind == geom.PLANE:
+            if _plane_normal(face).IsParallel(direction, ANG_TOL):
+                cats[fid] = "face"
+            continue
+        if kind == geom.SPHERE:
+            if _is_sphere_on_axis(face, loc, direction):
+                cats[fid] = "contour"
+            continue
+        ax = revolution_axis(face)
+        if ax is None or not _on_axis(loc, direction, ax):
+            continue
+        cats[fid] = {geom.CYLINDER: "diameter", geom.CONE: "taper"}.get(kind, "contour")
+    # A partial revolved face that blends into, or meets in a concave corner,
+    # a face that is not coaxial is part of a milled feature, not turned.
+    for fid in [f for f, c in cats.items() if c != "face"]:
+        if geom.u_span(aag.face(fid)) < FULL_TURN and any(
+                link.kind in (SMOOTH, CONCAVE) and nb not in cats for nb, link in aag.neighbors(fid).items()):
+            del cats[fid]
+    return cats
+
+
+def candidate_axes(aag):
+    """Distinct axes of all faces of revolution, with the area revolved about each."""
+    axes = []
+    for fid in aag.ids():
+        ax = revolution_axis(aag.face(fid))
+        if ax is None:
+            continue
+        for entry in axes:
+            if _on_axis(entry["loc"], entry["dir"], ax):
+                break
+        else:
+            axes.append({"loc": ax[0], "dir": ax[1]})
+    for entry in axes:
+        cats = classify_faces(aag, entry["loc"], entry["dir"])
+        entry["cats"] = cats
+        entry["area"] = sum(geom.face_area(aag.face(f)) for f, c in cats.items() if c != "face")
+    return sorted(axes, key=lambda e: -e["area"])
+
+
+def _edge_points(edge):
+    c = BRepAdaptor_Curve(edge)
+    t0, t1 = c.FirstParameter(), c.LastParameter()
+    return [c.Value(t0 + (t1 - t0) * i / EDGE_SAMPLES) for i in range(EDGE_SAMPLES + 1)]
+
+
+def boundary_points(face):
+    pts = []
+    exp = TopExp_Explorer(face, TopAbs_EDGE)
+    while exp.More():
+        pts += _edge_points(TopoDS.Edge_s(exp.Current()))
+        exp.Next()
+    return pts
+
+
+def radial_extent(aag, loc, direction, faces=None):
+    """(max radius, axial min, axial max) of the given faces (all by default),
+    measured on the trimmed boundary: a face's untrimmed parameter range can
+    reach well past the part."""
+    if faces is None:  # whole body: visit every edge once
+        pts = [p for e in range(1, aag.edge_map.Extent() + 1) for p in _edge_points(aag.edge(e))]
+    else:
+        pts = [p for fid in faces for p in boundary_points(aag.face(fid))]
+    dv = gp_Vec(direction)
+    rmax, zmin, zmax = 0.0, math.inf, -math.inf
+    for p in pts:
+        v = gp_Vec(loc, p)
+        z = v.Dot(dv)
+        r = v.Subtracted(dv.Multiplied(z)).Magnitude()
+        rmax, zmin, zmax = max(rmax, r), min(zmin, z), max(zmax, z)
+    return rmax, zmin, zmax
+
+
+def _internal(aag, fid, loc, direction):
+    """True when the face's material lies away from the axis (a bore wall)."""
+    face = aag.face(fid)
+    u, v = geom.face_mid_uv(face)
+    p = BRepAdaptor_Surface(face).Value(u, v)
+    n = geom.face_normal_at(face, u, v)
+    if n is None:
+        return False
+    radial = gp_Vec(loc, p)
+    dv = gp_Vec(direction)
+    return radial.Subtracted(dv.Multiplied(radial.Dot(dv))).Dot(n) < 0
+
+
+def _split_planes(aag, cats, internal):
+    """Perpendicular planes are turn faces or bore faces, or neither (milled steps)."""
+    revolved = {f for f, c in cats.items() if c != "face"}
+    turn, bore = set(), set()
+    for f, c in cats.items():
+        if c != "face":
+            continue
+        links = aag.neighbors(f)
+        if not any(n in revolved for n in links):
+            continue
+        if any(l.kind == CONCAVE and n in internal for n, l in links.items()):
+            bore.add(f)
+        elif not any(l.kind == CONCAVE and n not in revolved for n, l in links.items()):
+            turn.add(f)
+    return turn, bore
+
+
+def _profile_length(face, kind):
+    """Length of the face's generating line in the turning profile."""
+    surf = BRepAdaptor_Surface(face)
+    dv = surf.LastVParameter() - surf.FirstVParameter()
+    if kind == geom.CYLINDER:
+        return dv
+    if kind == geom.CONE:
+        return dv  # cone V runs along the slant
+    if kind == geom.TORUS:
+        return surf.Torus().MinorRadius() * dv
+    return 0.0
+
+
+def _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi):
+    members = internal | bore_planes
+    seen, bores = set(), []
+    for start in sorted(members):
+        if start in seen:
+            continue
+        comp, stack = [], [start]
+        seen.add(start)
+        while stack:
+            f = stack.pop()
+            comp.append(f)
+            for nb in aag.neighbors(f):
+                if nb in members and nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+        if not set(comp) & internal:
+            continue
+        rmax, z0, z1 = radial_extent(aag, loc, direction, comp)
+        open_lo, open_hi = abs(z0 - z_lo) < 1e-3, abs(z1 - z_hi) < 1e-3
+        sign = 1 if open_lo or not open_hi else -1
+        axis = [sign * direction.X(), sign * direction.Y(), sign * direction.Z()]
+
+        bottom = None
+        if open_lo != open_hi:
+            far = z1 if open_lo else z0
+            for f in comp:
+                _, a, b = radial_extent(aag, loc, direction, [f])
+                if min(abs(a - far), abs(b - far)) > 1e-3:
+                    continue
+                if f in bore_planes:
+                    bottom = {"faceIds": [f], "bottomAngle": 180}
+                elif aag.kinds[f] == geom.CONE:
+                    semi = BRepAdaptor_Surface(aag.face(f)).Cone().SemiAngle()
+                    bottom = {"faceIds": [f], "bottomAngle": math.degrees(2 * abs(semi))}
+
+        def of(cat):
+            return sorted(f for f in comp if f in internal and cats[f] == cat)
+
+        bores.append({
+            "boreDiameters": of("diameter"),
+            "boreContours": of("contour"),
+            "boreFaces": sorted(f for f in comp if f in bore_planes),
+            "boreTapers": of("taper"),
+            "axis": axis,
+            "bottom": bottom,
+            "threads": [],
+            "maximumState": {
+                "contourLength": sum(_profile_length(aag.face(f), aag.kinds[f]) for f in comp
+                                     if f in internal)
+                + sum(_plane_width(aag, loc, direction, f) for f in comp if f in bore_planes),
+                "maxDiameter": 2 * rmax,
+                "length": z1 - z0,
+            },
+        })
+    return bores
+
+
+def _plane_width(aag, loc, direction, fid):
+    """Radial width of an annular plane perpendicular to the axis."""
+    dv = gp_Vec(direction)
+    radii = []
+    for p in boundary_points(aag.face(fid)):
+        v = gp_Vec(loc, p)
+        radii.append(v.Subtracted(dv.Multiplied(v.Dot(dv))).Magnitude())
+    return max(radii) - min(radii)
+
+
+def analyze(aag):
+    """Returns (type, lathe features, faces they own) for a body; type is
+    CNC_MILLING with no features when the body is not turned."""
+    axes = candidate_axes(aag)
+    if not axes:
+        return "CNC_MILLING", {}, set()
+    best = axes[0]
+    loc, direction, cats = best["loc"], best["dir"], best["cats"]
+    rmax, z_lo, z_hi = radial_extent(aag, loc, direction)
+    internal = {f for f, c in cats.items() if c != "face" and _internal(aag, f, loc, direction)}
+    outer = [f for f, c in cats.items() if c != "face" and f not in internal]
+    outer_r = max((radial_extent(aag, loc, direction, [f])[0] for f in outer), default=0.0)
+    if (rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax
+            or max((geom.u_span(aag.face(f)) for f in outer), default=0.0) < FULL_TURN
+            or (z_hi - z_lo) / (2 * rmax) < MIN_LENGTH_TO_DIAMETER):
+        return "CNC_MILLING", {}, set()
+
+    turn_planes, bore_planes = _split_planes(aag, cats, internal)
+    bores = _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi)
+    turned = set(outer) | turn_planes
+    owned = turned | bore_planes | internal
+    body_type = "CNC_LATHE" if len(owned) == aag.n else "CNC_LATHE_MILLING"
+
+    def ext(cat):
+        return sorted(f for f in outer if cats[f] == cat)
+
+    features = {
+        "mainTurningAxis": [direction.X(), direction.Y(), direction.Z()],
+        "turnDiameters": ext("diameter"),
+        "turnTapers": ext("taper"),
+        "turnContours": ext("contour"),
+        "turnFaces": sorted(turn_planes),
+        "bores": bores,
+        "maximumTurnedState": {"maxDiameter": 2 * rmax, "length": z_hi - z_lo},
+        # The SDK's -nv turning profile (only on turned bodies); not built yet.
+        "nvFeatures": {"segments": [], "nvSteps": [], "nvBores": [], "nvGrooves": []},
+    }
+    return body_type, features, owned

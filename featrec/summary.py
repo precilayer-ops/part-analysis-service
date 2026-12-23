@@ -1,0 +1,58 @@
+"""The body "summary" block: counts, bounding box, lengths, areas, volume."""
+from OCP.Bnd import Bnd_Box
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepGProp import BRepGProp
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
+from OCP.TopExp import TopExp
+from OCP.TopTools import TopTools_IndexedMapOfShape
+
+from . import geom
+
+BBOX_MESH_DEFLECTION = 0.01  # mm
+
+
+def _count(shape, kind):
+    m = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, kind, m)
+    return m
+
+
+def bounding_box(solid):
+    """(xmin, ymin, zmin, xmax, ymax, zmax), taken from a fine mesh: it matches
+    the reference better than the exact box (which sits slightly outside the
+    facets on curved parts) and is about 10x faster on large freeform parts.
+    The mesh stays on the solid, so repeated calls are cheap."""
+    BRepMesh_IncrementalMesh(solid, BBOX_MESH_DEFLECTION, False, 0.5, True)
+    box = Bnd_Box()
+    BRepBndLib.Add_s(solid, box, True)
+    box.SetGap(0.0)
+    return box.Get()
+
+
+def compute(solid, aag):
+    edges = _count(solid, TopAbs_EDGE)
+    xmin, ymin, zmin, xmax, ymax, zmax = bounding_box(solid)
+    vol = GProp_GProps()
+    BRepGProp.VolumeProperties_s(solid, vol)
+
+    face_areas = [geom.face_area(aag.face(i)) for i in aag.ids()]
+    # Assumption: "3D milled" faces are freeform (non-analytic) surfaces.
+    freeform = [i for i in aag.ids() if aag.kinds[i] == geom.FREEFORM]
+    return {
+        "numVertices": _count(solid, TopAbs_VERTEX).Extent(),
+        "numEdges": edges.Extent(),
+        "numFaces": _count(solid, TopAbs_FACE).Extent(),
+        "num3dMilledFaces": len(freeform),
+        "numSolids": _count(solid, TopAbs_SOLID).Extent(),
+        "bboxDx": xmax - xmin,
+        "bboxDy": ymax - ymin,
+        "bboxDz": zmax - zmin,
+        "totalEdgeLength": sum(geom.edge_length(edges.FindKey(i))
+                               for i in range(1, edges.Extent() + 1)),
+        "totalFaceArea": sum(face_areas),
+        "total3dFaceArea": sum(face_areas[i - 1] for i in freeform),
+        "totalVolume": abs(vol.Mass()),
+        "faceAreas": face_areas,
+    }

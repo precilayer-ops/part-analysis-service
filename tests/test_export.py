@@ -1,0 +1,53 @@
+"""Output files written by the command line, for a block with a hole."""
+import json
+import struct
+
+import numpy as np
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+from PIL import Image
+
+from featrec.__main__ import main
+from featrec.export import COLORS, GRAY
+
+
+def read_glb(path):
+    data = open(path, "rb").read()
+    magic, version, length = struct.unpack("<III", data[:12])
+    assert (magic, version, length) == (0x46546C67, 2, len(data))
+    size = struct.unpack("<I", data[12:16])[0]
+    return json.loads(data[20:20 + size])
+
+
+def test_command_line_writes_all_files(tmp_path):
+    block = BRepPrimAPI_MakeBox(60, 40, 10).Shape()
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 20, -1), gp_Dir(0, 0, 1)), 5, 12).Shape()
+    writer = STEPControl_Writer()
+    writer.Transfer(BRepAlgoAPI_Cut(block, hole).Shape(), STEPControl_AsIs)
+    writer.Write(str(tmp_path / "part.stp"))
+
+    out = tmp_path / "part.json"
+    assert main([str(tmp_path / "part.stp"), str(out),
+                 "-image", "-gltf", "-gltfWithColors", "-nv", "-tx", "0.5"]) == 0
+    doc = json.load(open(out))
+    stem = f"part_{doc['parts'][0]['id'].replace(':', '-')}_1"
+
+    plain = read_glb(tmp_path / f"{stem}.glb")
+    assert len(plain["meshes"][0]["primitives"]) == 7  # one per face
+    assert "materials" not in plain
+    top = max(plain["accessors"][:7], key=lambda a: a["max"][1])
+    assert top["max"][1] == 10  # Z up becomes Y up
+
+    colored = read_glb(tmp_path / f"{stem}_colored.glb")
+    colors = {tuple(round(c * 255) for c in m["pbrMetallicRoughness"]["baseColorFactor"][:3])
+              for m in colored["materials"]}
+    assert colors == {COLORS["flat"], COLORS["hole"]}
+    assert GRAY not in colors
+
+    assert read_glb(tmp_path / f"{stem}_dfm.glb")["meshes"] == []
+
+    image = np.array(Image.open(tmp_path / "part.png").convert("L"))
+    assert image.shape == (600, 600)
+    assert image[0, 0] == 255 and image[300, 300] < 255  # white background, part centred

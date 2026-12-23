@@ -1,0 +1,82 @@
+"""Runs all recognizers on a STEP file and builds the output document, using
+the same JSON structure that 8xp_ndcs_quaoar_app reads."""
+import time
+
+from . import blends, dfm, export, holes, lathe, loader, milling, raycast, summary
+from .aag import AAG
+
+SDK_NAME = "8xParts Feature Recognition"
+SDK_VERSION = "0.1.0"
+
+
+def inspect_body(solid):
+    started = time.time()
+    aag = AAG(solid)
+    body_type, lathe_features, turned = lathe.analyze(aag)
+    hole_list, used = holes.recognize(aag, turned)
+    used |= turned
+    chamfers, chamfer_faces = blends.recognize_chamfers(aag, used)
+    milling_features, pocket_faces = milling.recognize(
+        aag, summary.bounding_box(solid), used, chamfer_faces)
+    # Corner blends inside pockets belong to the pocket, not to a fillet chain.
+    fillets, _ = blends.recognize_fillets(aag, used | pocket_faces)
+    return {
+        "processingTime": round(time.time() - started, 3),
+        "type": body_type,
+        "summary": summary.compute(solid, aag),
+        # Not computed: the SDK's rule for this list is internal (it is not
+        # "faces in no feature"); it is empty on most of its outputs.
+        "unrecognized": [],
+        "semanticCodes": {"warnings": []},
+        "features": {
+            **lathe_features,
+            "holes": hole_list,
+            "filletChains": fillets,
+            "chamferChains": chamfers,
+            **milling_features,
+        },
+    }
+
+
+def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False):
+    """The output document for a STEP file. With out_stem (the JSON path
+    without .json), also writes the snapshot and GLB files next to it."""
+    started = time.time()
+    unit = loader.original_unit(path)
+    doc = {
+        "processingTime": None,
+        "sdk": SDK_NAME,
+        "sdkVersion": SDK_VERSION,
+        "file": path,
+        "unitScaleFactor": loader.UNIT_SCALE[unit],
+        "originalUnitString": unit,
+        "parts": [],
+    }
+    snapshot = []
+    for part in loader.read_step(path):
+        bodies = []
+        for index, solid in enumerate(part["solids"], start=1):
+            body = inspect_body(solid)
+            bodies.append(body)
+            meshes = export.face_meshes(solid)
+            if raycast.available:  # the compiled ray caster (see featrec/raycast.c)
+                body["dfm"] = dfm.analyze(meshes)
+            if out_stem and (image or gltf or gltf_colors):
+                snapshot.append((meshes, export.edge_lines(solid)))
+                stem = export.body_file_stem(out_stem, part["id"], index)
+                if gltf:
+                    export.write_glb(f"{stem}.glb", meshes, "SOLID")
+                    export.write_empty_glb(f"{stem}_dfm.glb", "DFM Analysis")
+                if gltf_colors:
+                    export.write_glb(f"{stem}_colored.glb", meshes, "Featured solid",
+                                     export.face_colors(body["features"]))
+        doc["parts"].append({
+            "id": part["id"],
+            "name": part["name"],
+            "numOccurrences": 1,
+            "bodies": bodies,
+        })
+    if out_stem and image:
+        export.render_png(f"{out_stem}.png", snapshot)
+    doc["processingTime"] = round(time.time() - started, 3)
+    return doc

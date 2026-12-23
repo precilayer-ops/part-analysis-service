@@ -1,0 +1,360 @@
+"""Milling features: free flats, side milling faces, shoulders and prismatic
+milling (pockets, slots and steps).
+
+Faces are split into:
+- pockets: faces joined by concave edges (plus inside corner blends and the
+  walls those blend into), all machined along one tool axis;
+- shoulders: a pocket of exactly two planes meeting in one concave edge,
+  both reachable by the tool; when only the floor is reachable it is an
+  end milling face instead;
+- free flats: the remaining planes without concave edges (outer faces of
+  the stock, top faces of bosses, outer chamfers);
+- side milling: the remaining outside (convex) cylinders.
+"""
+from collections import OrderedDict
+
+import numpy as np
+from OCP.Bnd import Bnd_Box
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+from OCP.IntCurvesFace import IntCurvesFace_Intersector
+from OCP.TopAbs import TopAbs_IN
+from OCP.gp import gp_Dir, gp_Lin, gp_Pnt2d, gp_Vec
+
+from . import geom
+from .aag import CONCAVE, SMOOTH
+from .lathe import boundary_points
+
+ANG_TOL = 1e-3  # rad
+BOX_TOL = 1e-3  # mm
+AXES = (gp_Vec(1, 0, 0), gp_Vec(0, 1, 0), gp_Vec(0, 0, 1))
+REACH_GRID = 3  # sample points per face side for the reachability test
+REACH_START = 1e-3  # mm: rays start this far off the face
+RAY_BOX_GAP = 1e-3  # mm: face boxes are enlarged by this before the ray test
+RAY_CACHE = 2000  # face intersectors kept between rays
+
+
+class _Rays:
+    """Tests whether a tool can reach a face straight along a direction.
+
+    A ray is tested only against the faces whose bounding box it crosses;
+    their intersectors are built on demand and at most RAY_CACHE are kept,
+    so memory does not grow with the size of the part."""
+
+    def __init__(self, aag):
+        self.aag = aag
+        lo, hi = [], []
+        for fid in aag.ids():
+            box = Bnd_Box()
+            BRepBndLib.Add_s(aag.face(fid), box, False)
+            box.Enlarge(RAY_BOX_GAP)
+            x0, y0, z0, x1, y1, z1 = box.Get()
+            lo.append((x0, y0, z0))
+            hi.append((x1, y1, z1))
+        self.lo, self.hi = np.array(lo), np.array(hi)
+        self.cache = OrderedDict()
+
+    def _intersector(self, fid):
+        isect = self.cache.pop(fid, None)
+        if isect is None:
+            isect = IntCurvesFace_Intersector(self.aag.face(fid), 1e-6)
+            if len(self.cache) >= RAY_CACHE:
+                self.cache.popitem(last=False)
+        self.cache[fid] = isect
+        return isect
+
+    def _blocked(self, p, direction):
+        """True when the ray from p along the direction meets the part."""
+        o = np.array([p.X(), p.Y(), p.Z()])
+        d = np.array([direction.X(), direction.Y(), direction.Z()])
+        d = d / np.linalg.norm(d)
+        # Slab test of the ray against every face box (axes where the ray
+        # does not move: inside the slab = no limit, outside = missed).
+        moving = np.abs(d) > 1e-12
+        safe = np.where(moving, d, 1.0)
+        t1, t2 = (self.lo - o) / safe, (self.hi - o) / safe
+        inside = (self.lo <= o) & (o <= self.hi)
+        near = np.where(moving, np.minimum(t1, t2), np.where(inside, -np.inf, np.inf))
+        far = np.where(moving, np.maximum(t1, t2), np.where(inside, np.inf, -np.inf))
+        t_near, t_far = near.max(axis=1), far.min(axis=1)
+        line = gp_Lin(p, gp_Dir(*d))
+        for i in np.nonzero(t_far >= np.maximum(t_near, REACH_START))[0]:
+            isect = self._intersector(int(i) + 1)
+            isect.Perform(line, REACH_START, 1e9)
+            if isect.NbPnt():
+                return True
+        return False
+
+    def reachable(self, aag, fid, direction):
+        """True when at least half of the sample points inside the face see
+        open space along the direction (nothing of the part in the way)."""
+        face = aag.face(fid)
+        surf = BRepAdaptor_Surface(face)
+        inside = BRepTopAdaptor_FClass2d(face, 1e-7)
+        u0, u1 = surf.FirstUParameter(), surf.LastUParameter()
+        v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+        points = []
+        for i in range(REACH_GRID):
+            for j in range(REACH_GRID):
+                u = u0 + (u1 - u0) * (i + 0.5) / REACH_GRID
+                v = v0 + (v1 - v0) * (j + 0.5) / REACH_GRID
+                if inside.Perform(gp_Pnt2d(u, v)) == TopAbs_IN:
+                    points.append(surf.Value(u, v))
+        free = blocked = 0
+        for p in points:  # stop as soon as the majority is known
+            if self._blocked(p, direction):
+                blocked += 1
+            else:
+                free += 1
+            if 2 * free >= len(points):
+                return True
+            if 2 * blocked > len(points):
+                return False
+        return False
+
+
+def _normal(aag, fid):
+    face = aag.face(fid)
+    n = geom.face_normal_at(face, *geom.face_mid_uv(face))
+    return n.Normalized()
+
+
+def _json_dir(v):
+    return [0 if abs(c) < 1e-9 else round(c, 6) for c in (v.X(), v.Y(), v.Z())]
+
+
+def _on_box(aag, fid, box):
+    """True for a plane lying on a side of the bounding box (raw stock face)."""
+    pl = BRepAdaptor_Surface(aag.face(fid)).Plane()
+    d, o = pl.Axis().Direction(), pl.Location()
+    for i, (c, dc) in enumerate(((o.X(), d.X()), (o.Y(), d.Y()), (o.Z(), d.Z()))):
+        if abs(abs(dc) - 1) < ANG_TOL:
+            return abs(c - box[i]) < BOX_TOL or abs(c - box[i + 3]) < BOX_TOL
+    return False
+
+
+def _inside_curved(aag, fid):
+    return aag.kinds[fid] in (geom.CYLINDER, geom.CONE) and geom.is_internal(aag.face(fid))
+
+
+def _blends_in(aag, seeds, f, nb):
+    """A smooth edge joins nb to f's pocket when one side started the pocket;
+    an outer round (convex curved face) only joins next to an inside arc."""
+    for a, b in ((f, nb), (nb, f)):
+        if a in seeds and (aag.kinds[b] == geom.PLANE or b in seeds or _inside_curved(aag, a)):
+            return True
+    return False
+
+
+def _pockets(aag, cand):
+    """Connected groups of candidate faces joined by concave edges. A smooth
+    edge joins a face to the group only next to a face that is concave or
+    curved inwards: corner blends and the walls they round off join, outer
+    rounds between free flats do not."""
+    seeds = {f for f in cand if _inside_curved(aag, f) or any(
+        link.kind == CONCAVE and nb in cand for nb, link in aag.neighbors(f).items())}
+    groups, seen = [], set()
+    for start in sorted(seeds):
+        if start in seen:
+            continue
+        group, stack = set(), [start]
+        while stack:
+            f = stack.pop()
+            if f in group:
+                continue
+            group.add(f)
+            for nb, link in aag.neighbors(f).items():
+                if nb not in cand or nb in group:
+                    continue
+                if link.kind == CONCAVE or (link.kind == SMOOTH and _blends_in(aag, seeds, f, nb)):
+                    stack.append(nb)
+        seen |= group
+        groups.append(group)
+    return groups
+
+
+def _extent(aag, fid, axis):
+    """Min and max of the face's boundary projected on an axis."""
+    ts = [gp_Vec(p.X(), p.Y(), p.Z()).Dot(axis) for p in boundary_points(aag.face(fid))]
+    return min(ts), max(ts)
+
+
+def _in_plane_size(aag, fid, normal):
+    """(maxLength, maxWidth) of a planar face, measured along the two
+    coordinate axes lying in its plane (or its own u/v otherwise)."""
+    dirs = [a for a in AXES if abs(a.Dot(normal)) < ANG_TOL]
+    if len(dirs) < 2:
+        pl = BRepAdaptor_Surface(aag.face(fid)).Plane().Position()
+        dirs = [gp_Vec(pl.XDirection()), gp_Vec(pl.YDirection())]
+    sizes = sorted((hi - lo for lo, hi in (_extent(aag, fid, d) for d in dirs[:2])), reverse=True)
+    return sizes[0], sizes[1]
+
+
+def _axis(aag, group):
+    """Tool axis of a pocket: the plane normal (pointing out of the
+    material) under which the largest area is either a floor facing along
+    it or a wall parallel to it."""
+    def fits(axis):
+        total = 0.0
+        for f in group:
+            if aag.kinds[f] == geom.PLANE:
+                d = _normal(aag, f).Dot(axis)
+                ok = d > 1 - ANG_TOL or abs(d) < ANG_TOL
+            elif aag.kinds[f] == geom.CYLINDER:
+                ok = abs(abs(gp_Vec(geom.axis_of(aag.face(f))[1]).Dot(axis)) - 1) < ANG_TOL
+            else:
+                ok = False
+            total += geom.face_area(aag.face(f)) if ok else 0.0
+        return total
+    options = [_normal(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
+    options += [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in sorted(group)
+                if aag.kinds[f] == geom.CYLINDER]
+    return max(options, key=fits) if options else None
+
+
+def _parallel(aag, fid, axis):
+    """True when the face runs along the axis (a wall for that axis)."""
+    if aag.kinds[fid] == geom.PLANE:
+        return abs(_normal(aag, fid).Dot(axis)) < ANG_TOL
+    if aag.kinds[fid] == geom.CYLINDER:
+        return abs(abs(gp_Vec(geom.axis_of(aag.face(fid))[1]).Dot(axis)) - 1) < ANG_TOL
+    return False
+
+
+def _through_axis(aag, group):
+    """A direction every face of the group runs along (a cut through the
+    part), pointing towards a positive coordinate; None if there is none."""
+    planes = [_normal(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
+    options = list(AXES) + [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in sorted(group)
+                            if aag.kinds[f] == geom.CYLINDER]
+    options += [a.Crossed(b) for a in planes for b in planes if a.Crossed(b).Magnitude() > 1e-3][:1]
+    for d in options:
+        d = d.Normalized()
+        if all(_parallel(aag, f, d) for f in group):
+            return d.Reversed() if min(d.X(), d.Y(), d.Z()) < -1 + ANG_TOL or (
+                d.X() + d.Y() + d.Z()) < 0 else d
+    return None
+
+
+def _axes(aag, rays, group):
+    """Tool axes the pocket is machined along. Floors (planes joined to the
+    rest by concave or smooth edges, reachable along their normal) are taken
+    largest first, each only if it adds faces no earlier axis covers; a cut
+    through the part is added last, again only if it covers something new."""
+    floors = sorted((f for f in group if aag.kinds[f] == geom.PLANE and any(
+        link.kind in (CONCAVE, SMOOTH) and nb in group for nb, link in aag.neighbors(f).items())),
+        key=lambda f: -geom.face_area(aag.face(f)))
+    options = [_normal(aag, f) for f in floors if rays.reachable(aag, f, _normal(aag, f))]
+    through = _through_axis(aag, group)
+    if through is not None:
+        options.append(through)
+    axes, covered = [], set()
+    for axis in options:
+        faces = {f for f in group if _parallel(aag, f, axis) or (
+            aag.kinds[f] == geom.PLANE and _normal(aag, f).Dot(axis) > 1 - ANG_TOL)}
+        if faces - covered:
+            axes.append(axis)
+            covered |= faces
+    return axes
+
+
+def _configuration(aag, group, axis, walls_parallel):
+    faces = sorted(group)
+    bottoms = [f for f in faces if axis is not None and aag.kinds[f] == geom.PLANE
+               and _normal(aag, f).Dot(axis) > 1 - ANG_TOL]
+    walls = [f for f in faces if f not in bottoms
+             and (not walls_parallel or _parallel(aag, f, axis))]
+    depth = 0.0
+    if axis is not None:
+        spans = [_extent(aag, f, axis) for f in faces]
+        depth = max(hi for _, hi in spans) - min(lo for lo, _ in spans)
+    bottom_items = []
+    for f in bottoms:
+        length, width = _in_plane_size(aag, f, axis)
+        bottom_items.append({
+            "faceId": f,
+            "area": geom.face_area(aag.face(f)),
+            "maxLength": length,
+            "maxWidth": width,
+            "walls": sorted(nb for nb, link in aag.neighbors(f).items()
+                            if link.kind == CONCAVE and nb in group),
+        })
+    return {
+        "axis": _json_dir(axis) if axis is not None else None,
+        "depth": depth,
+        "faceIds": sorted(walls + bottoms),
+        "walls": [{"faceId": f, "area": geom.face_area(aag.face(f))} for f in walls],
+        "bottomFaces": bottom_items,
+    }
+
+
+def _pocket(aag, rays, group):
+    axes = _axes(aag, rays, group)
+    if axes:
+        configs = [_configuration(aag, group, a, True) for a in axes]
+    else:  # nothing reachable: report it under its best-fitting axis
+        configs = [_configuration(aag, group, _axis(aag, group), False)]
+    return {"faceIds": sorted(group), "configurations": configs}
+
+
+def _flat_face(aag, fid):
+    length, width = _in_plane_size(aag, fid, _normal(aag, fid))
+    return {"faceId": fid, "area": geom.face_area(aag.face(fid)),
+            "maxLength": length, "maxWidth": width}
+
+
+def _shoulder_side(aag, fid):
+    return {"normalAxis": _json_dir(_normal(aag, fid)), "faces": [_flat_face(aag, fid)]}
+
+
+def _is_step(aag, group):
+    if len(group) != 2:
+        return False
+    a, b = sorted(group)
+    link = aag.neighbors(a).get(b)
+    return (aag.kinds[a] == aag.kinds[b] == geom.PLANE
+            and link is not None and link.kind == CONCAVE)
+
+
+def recognize(aag, box, exclude, chamfer_faces):
+    """Returns (features dict, faces owned by pockets and shoulders).
+    `exclude` are faces already owned by holes and turning; chamfer faces
+    never join a pocket but are reported as free flats when planar."""
+    cand = {f for f in aag.ids() if f not in exclude}
+    stock = {f for f in cand if aag.kinds[f] == geom.PLANE and _on_box(aag, f, box)}
+    groups = _pockets(aag, cand - stock - chamfer_faces)
+    rays = _Rays(aag)
+    pockets, shoulders, end_milling, owned = [], [], [], set()
+    for group in groups:
+        owned |= group
+        if _is_step(aag, group):
+            # Two planes in one concave edge: a shoulder when the tool reaches
+            # both, end milling of the floor when the wall is blocked.
+            reach = [f for f in sorted(group) if rays.reachable(aag, f, _normal(aag, f))]
+            if len(reach) == 2:
+                primary, secondary = sorted(group, key=lambda f: -geom.face_area(aag.face(f)))
+                shoulders.append({"primary": _shoulder_side(aag, primary),
+                                  "secondary": _shoulder_side(aag, secondary)})
+                continue
+            if len(reach) == 1:
+                end_milling.append(_flat_face(aag, reach[0]))
+                continue
+        pockets.append(_pocket(aag, rays, group))
+
+    free_flat, side = [], []
+    for f in sorted(cand - owned):
+        area = geom.face_area(aag.face(f))
+        if aag.kinds[f] == geom.PLANE and not any(
+                link.kind == CONCAVE for link in aag.neighbors(f).values()):
+            free_flat.append({"faceId": f, "isChamfer": f in chamfer_faces,
+                              "normalAxis": _json_dir(_normal(aag, f)), "area": area})
+        elif aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f)):
+            side.append({"faceId": f, "area": area})
+    return {
+        "prismaticMilling": pockets,
+        "freeFlat": free_flat,
+        "sideMilling": side,
+        "endMilling": end_milling,
+        "shoulders": shoulders,
+    }, owned
