@@ -7,7 +7,7 @@ from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Sphere, GeomAbs_Torus
+from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Sphere, GeomAbs_Torus
 
 from . import geom
 from .aag import CONVEX, SMOOTH
@@ -19,6 +19,8 @@ RAIL_RATIO = 1.1  # a chamfer's rails share clearly more boundary than its other
 PARALLEL_TOL = math.radians(0.5)
 SQUARE_TOL = math.radians(1.0)
 SHALLOW = math.radians(30.0)
+# A corner lies on a chamfer's far side within this distance (mm).
+ON_TOL = 1e-4
 
 
 def _blend_radius_and_length(face):
@@ -73,24 +75,38 @@ def _spring_links(aag, fid):
 
 
 def _chamfer_size(face):
-    """(width, length): length is the longest boundary edge, width the
-    farthest the face's boundary gets from that edge's curve."""
-    edges = []
+    """(width, length): length is the longest boundary edge. The width is
+    measured across the chamfer's ends, as the SDK does: the far side is the
+    line (or circle) of the longest edge parallel to that edge, and the width
+    is the shorter of the distances from its two ends to the nearest corner
+    of the boundary on the far side."""
+    edges, corners = [], []
     exp = TopExp_Explorer(face, TopAbs_EDGE)
     while exp.More():
-        edges.append(TopoDS.Edge_s(exp.Current()))
+        e = TopoDS.Edge_s(exp.Current())
+        c = BRepAdaptor_Curve(e)
+        edges.append(e)
+        corners += [c.Value(c.FirstParameter()), c.Value(c.LastParameter())]
         exp.Next()
     main = max(edges, key=geom.edge_length)
-    curve = BRep_Tool.Curve_s(main, 0.0, 0.0)
-    width = 0.0
-    for e in edges:
-        c = BRepAdaptor_Curve(e)
-        t0, t1 = c.FirstParameter(), c.LastParameter()
-        for i in range(9):
-            proj = GeomAPI_ProjectPointOnCurve(c.Value(t0 + (t1 - t0) * i / 8), curve)
-            if proj.NbPoints():
-                width = max(width, proj.LowerDistance())
-    return width, geom.edge_length(main)
+    far = [e for e in edges if not e.IsSame(main) and _parallel(e, main)]
+    c = BRepAdaptor_Curve(main)
+    ends = (c.Value(c.FirstParameter()), c.Value(c.LastParameter()))
+    if not far:
+        return 0.0, geom.edge_length(main)
+    curve = BRep_Tool.Curve_s(max(far, key=geom.edge_length), 0.0, 0.0)
+    on_far = [p for p in corners if GeomAPI_ProjectPointOnCurve(p, curve).LowerDistance() < ON_TOL]
+    return min(min(p.Distance(q) for q in on_far) for p in ends), geom.edge_length(main)
+
+
+def _parallel(e1, e2):
+    """Two lines with the same direction, or two circles with the same axis."""
+    c1, c2 = BRepAdaptor_Curve(e1), BRepAdaptor_Curve(e2)
+    if c1.GetType() == c2.GetType() == GeomAbs_Line:
+        return c1.Line().Direction().IsParallel(c2.Line().Direction(), PARALLEL_TOL)
+    if c1.GetType() == c2.GetType() == GeomAbs_Circle:
+        return c1.Circle().Axis().IsParallel(c2.Circle().Axis(), PARALLEL_TOL)
+    return False
 
 
 def _shared(aag, link):
@@ -149,16 +165,11 @@ def recognize_chamfers(aag, exclude):
         if aag.kinds[fid] == geom.CONE and geom.u_span(aag.face(fid)) >= 2 * math.pi - HALF_TURN_TOL:
             continue
         rails = _rails(aag, fid)
-        if len(rails) >= 2 and all(_sharp(l) for _, l in rails):
-            width, length = _chamfer_size(aag.face(fid))
-        else:
+        if len(rails) < 2 or not all(_sharp(l) for _, l in rails):
             rails = _parallel_rails(aag, fid) if aag.kinds[fid] == geom.PLANE else None
             if rails is None:
                 continue
-            (_, la), (_, lb) = rails
-            line = BRepAdaptor_Curve(aag.edge(la.edges[0])).Line()
-            width = line.Distance(BRepAdaptor_Curve(aag.edge(lb.edges[0])).Value(0.0))
-            length = max(_shared(aag, la), _shared(aag, lb))
+        width, length = _chamfer_size(aag.face(fid))
         # A corner patch between chamfers (all sides alike) bevels nothing.
         others = [_shared(aag, l) for nb, l in aag.neighbors(fid).items() if nb not in dict(rails)]
         bevels = not others or min(_shared(aag, l) for _, l in rails) > RAIL_RATIO * max(others)

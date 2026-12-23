@@ -165,7 +165,24 @@ def test_uneven_bevel():
     profile = BRepBuilderAPI_MakeFace(wire.Wire()).Face()
     res = body(BRepPrimAPI_MakePrism(profile, gp_Vec(10, 0, 0)).Shape())
     (chain,) = res["features"]["chamferChains"]
-    assert chain["maxWidth"] == pytest.approx(15 / math.cos(math.radians(10)), abs=1e-3)
+    # As the SDK measures: length along the longest side, width across.
+    assert chain["totalLength"] == pytest.approx(15 / math.cos(math.radians(10)), abs=1e-3)
+    assert chain["maxWidth"] == pytest.approx(10, abs=1e-3)
+
+
+def test_chamfer_width_across_its_ends():
+    # A 2 mm chamfer on a block extruded at a slant: the chamfer face is a
+    # parallelogram. The SDK measures the width across its end (2 * sqrt(2),
+    # the profile's chamfer), not square to its long edges.
+    pts = [(0, 0), (10, 0), (10, 8), (8, 10), (0, 10)]
+    wire = BRepBuilderAPI_MakePolygon()
+    for y, z in pts + pts[:1]:
+        wire.Add(gp_Pnt(0, y, z))
+    profile = BRepBuilderAPI_MakeFace(wire.Wire()).Face()
+    res = body(BRepPrimAPI_MakePrism(profile, gp_Vec(40, 10, 0)).Shape())
+    (chain,) = res["features"]["chamferChains"]
+    assert chain["maxWidth"] == pytest.approx(2 * math.sqrt(2), abs=1e-6)
+    assert chain["totalLength"] == pytest.approx(math.hypot(40, 10), abs=1e-6)
 
 
 def _is_z_edge(edge):
