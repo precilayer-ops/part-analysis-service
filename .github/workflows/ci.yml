@@ -1,0 +1,102 @@
+# Tests every push and pull request; builds and pushes the image for pushes
+# to main and to the 8 deployment branches; deploys those branches to their
+# host (deploy/deploy.sh: start the new container, wait for /health, roll
+# back to the previous one on failure). Setup: docs/DEPLOY.md.
+name: CI
+
+on:
+  push:
+    branches: [main, dev-8xparts, prod-8xparts, dev-ndcs, prod-ndcs, dev-pipl, prod-pipl,
+               dev-pipl-deploy, prod-pipl-deploy]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      mongo:
+        image: mongo:7
+        ports: ["27018:27017"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1
+      - run: pip install -r requirements-dev.txt
+      - run: gcc -O3 -shared -fPIC -o featrec/_raycast.so featrec/raycast.c -lm
+      - run: python -m pytest -q
+
+  image:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: |
+          version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' service/__init__.py)
+          echo "ref=ghcr.io/${GITHUB_REPOSITORY,,}:${version}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.tag.outputs.ref }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: image
+    if: github.ref_name != 'main'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: read
+    concurrency: deploy-${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      # The deployments and ports of the old app's deploy workflow.
+      - id: target
+        run: |
+          case "$GITHUB_REF_NAME" in
+            dev-8xparts) port=3001 ;; prod-8xparts) port=3002 ;;
+            dev-ndcs) port=3003 ;;    prod-ndcs) port=3004 ;;
+            dev-pipl) port=3005 ;;    prod-pipl) port=3006 ;;
+            dev-pipl-deploy) port=4004 ;; prod-pipl-deploy) port=4005 ;;
+            *) echo "no deployment for $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          host=EC2; [[ "$GITHUB_REF_NAME" == *-deploy ]] && host=PIPL_EC2
+          echo "port=$port" >> "$GITHUB_OUTPUT"
+          echo "host=$host" >> "$GITHUB_OUTPUT"
+      - name: Deploy
+        env:
+          HOST: ${{ secrets[format('{0}_HOST', steps.target.outputs.host)] }}
+          SSH_KEY: ${{ secrets[format('{0}_SSH_KEY', steps.target.outputs.host)] }}
+          KNOWN_HOSTS: ${{ secrets[format('{0}_KNOWN_HOSTS', steps.target.outputs.host)] }}
+          IMAGE: ${{ needs.image.outputs.ref }}
+          PORT: ${{ steps.target.outputs.port }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          install -m 600 /dev/null ~/.ssh/key && printf '%s\n' "$SSH_KEY" > ~/.ssh/key
+          # The job's own token lets the host pull, for this run only; it goes
+          # on stdin ahead of the script, not on the command line.
+          { printf 'REGISTRY_USER=%q REGISTRY_TOKEN=%q\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN"; cat deploy/deploy.sh; } \
+            | ssh -i ~/.ssh/key "ubuntu@$HOST" bash -s -- deploy "$GITHUB_REF_NAME" "$IMAGE" "$PORT"

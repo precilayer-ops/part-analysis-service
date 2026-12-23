@@ -37,12 +37,21 @@ Next to `output.json` they write, named as the SDK names them:
 `python -m service.app` answers the old app's API exactly (same requests,
 answers, S3 keys and MongoDB records; see `docs/ARCHITECTURE.md`), so the
 frontend needs no change. One container per deployment, with the same
-env file the old app's pm2 process used:
+env file the old app's pm2 process used, which the service reads itself
+(`ENV_FILE`; Docker's `--env-file` would keep the quotes those files put
+around values):
 
-```powershell
+```bash
 docker build -t featrec:0.3.0 .   # the tag is service.VERSION
-docker run -d --name featrec-dev --restart unless-stopped -p 3001:3000 --env-file .env.development -v /var/lib/featrec/slots:/var/lib/featrec/slots -e HOST_SLOTS=2 featrec:0.3.0
+docker run -d --name featrec-dev-ndcs --restart unless-stopped --network host -e PORT=3003 \
+  -e ENV_FILE=/run/featrec.env -v /etc/featrec/dev-ndcs.env:/run/featrec.env:ro \
+  -e SLOTS_DIR=/slots -v /var/lib/featrec/slots:/slots featrec:0.3.0
 ```
+
+Deployments do this through `deploy/deploy.sh`, from the CI workflow: see
+[docs/DEPLOY.md](docs/DEPLOY.md). `tools/sidebyside/` runs the old app (with
+the SDK image) and the service side by side on one machine and compares
+their answers, records and files (see its `compose.yml`).
 
 - `POST /api/v1/process` (multipart `file`, max 250 MB) and
   `GET /api/v1/check-status/<jobId>`: as the old app. A status check waits
@@ -102,6 +111,7 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | `turnFaces` | 37/37 | 41/41 (+2) |
 | lathe `bores` (faces, maxDiameter, length) | 10/11, 9 same values | 5/7, 5 same values |
 | `maximumTurnedState` (maxDiameter, length) | 11/11 | 11/11 |
+| all 121 parts: `maximumTurnedState` volume, contour length and centre / the same for lathe bores | 22/27 / 18-19 of 22 | |
 | `features.filletChains` | 55/59 (+4) | 4/4 (+12) |
 | `features.chamferChains` (same faces) | 197 of 244 (+30) | 97 of 97 (+3) |
 | chamfer count / `no_of_features` as the app stores them | 35/41 / 34/41 | 37/40 / 31/40 |
@@ -133,8 +143,17 @@ concave edge (else it is a pocket), end milling when only the floor is
 reachable (rays cast along each face normal). A cut through the part is
 machined along its through direction, plus a floor's normal only when the
 floor has walls on both sides (a channel, not an open step). Remaining gaps:
-through-profiles joined by convex edges, small outer rounds at notch ends,
-and `milledFaces3Axes` (not read by the app) is not produced.
+through-profiles joined by convex edges and small outer rounds at notch
+ends.
+
+`milledFaces3Axes` (not read by the app): every plane, cylinder and cone
+face outside holes, with its 3-axis milling axes, whether the tool reaches
+it along each (rays from points on the face) and whether it is machined
+along it. On the 121 reference parts: same face sets on 119; area, type,
+curvature and edge length on 2092 of 2092 faces; axis directions on 2091;
+accessible flags 8697 of 9497 and machinable flags 8754 of 9497; clearance
+on 1806 of 2092 faces. Its point lists follow our own mesh, so their
+lengths differ from the image's on curved faces.
 
 Output files on the tuned set: snapshots overlap the reference silhouette
 by 99.7% (median) with 98% of part pixels within 3 gray levels; GLB meshes
@@ -187,6 +206,6 @@ bodies of 1275 (axis direction and grooves on 2-3 mm milled pins), 433
 Written but empty: `unrecognized` (the SDK's rule for it is internal; empty
 matches it on 74 of 81 reference parts).
 
-Todo: `dfm` edge accessibility; warnings 2201-2203;
-lathe `shafts`; bore `threads`; `maximumTurnedState` volume/contour;
-`milledFaces3Axes`.
+Todo: `dfm` face, edge and vertex accessibility (JSON keys and the DFM
+GLB's issue meshes, on 4 of 121 reference parts); warnings 2201-2203;
+`extras.latheObstructions` contents (one reference body).

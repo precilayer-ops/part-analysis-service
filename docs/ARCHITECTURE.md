@@ -114,12 +114,15 @@ security epic.
 
 ## Deployment
 
-- A GitHub Action builds the image once per commit and pushes it to a registry
-  (GitHub Container Registry or AWS ECR) with a version tag.
-- Deploying a deployment means: pull the tag, start the new container, check
-  `/health`, then stop the old one; jobs it was running go back to the queue.
-  Rolling back means starting the previous tag. The branch names stay as
-  today (`dev-8xparts`, `prod-8xparts`, ...).
+- A GitHub Action builds the image once per commit and pushes it to the
+  GitHub Container Registry, tagged `<version>-<commit>`.
+- Deploying a deployment (`deploy/deploy.sh`) means: pull the tag, stop the
+  running container (it keeps the deployment's port, so the two cannot run
+  together), start the new one, wait for `/health`; if it does not answer, the
+  previous container is started again. Jobs the stopped container was running
+  go back to the queue when their lease runs out. Rolling back is one command
+  that puts the previous container back. The branch names stay as today
+  (`dev-8xparts`, `prod-8xparts`, ...). Steps: [DEPLOY.md](DEPLOY.md).
 - Resources on the main host (6 deployments): about 600 MB while idle (more
   for each deployment that keeps a warm worker), and at most `HOST_SLOTS`
   files in progress at once, each about 300 MB, a very large one up to about

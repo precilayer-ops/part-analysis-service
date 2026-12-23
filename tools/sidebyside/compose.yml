@@ -1,0 +1,98 @@
+# Side by side on one machine (docs/PLAN.md section 3): the old app with the
+# licensed SDK image and this service, each with its own local S3 (moto) and
+# database, so nothing touches real data. See README.md here.
+#
+#   OLD_APP=<checkout of 8xp_ndcs_quaoar_app> docker compose up -d --build
+name: featrec-sbs
+
+x-s3: &s3
+  build:
+    dockerfile_inline: |
+      FROM python:3.11-slim
+      RUN pip install --no-cache-dir "moto[server]==5.2.7"
+      CMD ["moto_server", "-H", "0.0.0.0", "-p", "5000"]
+
+x-aws: &aws
+  AWS_REGION: ap-south-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_S3_QUOTATION_FILES_BUCKET_NAME: quotation
+  AWS_S3_QUAOAR_BUCKET_NAME: quaoar
+
+services:
+  mongo:
+    image: mongo:7
+    ports: ["127.0.0.1:27019:27017"]
+
+  # A bucket is reached as <bucket>.<server> (the old app's SDK addresses
+  # buckets by host name), so each server answers to those names too.
+  s3old:
+    <<: *s3
+    ports: ["127.0.0.1:5101:5000"]
+    networks: {default: {aliases: [quotation.s3old, quaoar.s3old]}}
+  s3new:
+    <<: *s3
+    ports: ["127.0.0.1:5102:5000"]
+    networks: {default: {aliases: [quotation.s3new, quaoar.s3new]}}
+
+  # The old app reaches Redis at 127.0.0.1, so it shares this container's
+  # network; its port is published here.
+  redis:
+    image: redis:latest
+    ports: ["127.0.0.1:4101:4101"]
+
+  old:
+    build:
+      context: ${OLD_APP:?set OLD_APP to a checkout of 8xp_ndcs_quaoar_app}
+      dockerfile_inline: |
+        FROM node:20-bookworm-slim
+        RUN apt-get update && apt-get install -y --no-install-recommends docker.io \
+         && rm -rf /var/lib/apt/lists/*
+        WORKDIR /app
+        COPY package*.json ./
+        RUN npm install --omit=dev
+        COPY awsConfig.js ./
+        COPY src ./src
+        CMD ["node", "src/server.js"]
+    network_mode: service:redis
+    # It runs the SDK in sibling containers through the host's Docker.
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    environment:
+      <<: *aws
+      NODE_ENV: sidebyside
+      PORT: "4101"
+      DB_URL: mongodb://mongo:27017/sbs_old
+      QUEUE_NAME: SBS_FILE_PROCESSING_QUEUE
+      SDK_IMAGE_NAME: ${SDK_IMAGE:-quaoar-sdk:cnc-2025.2-ubuntu-22.04-2027apr14}
+      CONTAINER_NAME_PREFIX: sbs-sdk
+      AWS_ENDPOINT_URL: http://s3old:5000
+    depends_on: [mongo, s3old, redis]
+
+  new: &new
+    build: {context: ../..}
+    image: featrec-sbs-new
+    ports: ["127.0.0.1:4102:3000"]
+    environment: &new-env
+      <<: *aws
+      DB_URL: mongodb://mongo:27017/sbs_new
+      AWS_ENDPOINT_URL: http://s3new:5000
+      WORKERS: ${NEW_WORKERS:-1}
+      HOST_SLOTS: ${NEW_SLOTS:-1}
+      SLOTS_DIR: /slots
+    volumes: ["slots:/slots"]
+    cpus: ${NEW_CPUS:-1}
+    mem_limit: ${NEW_MEMORY:-3g}
+    depends_on: [mongo, s3new]
+
+  # A second deployment on the same host, sharing the slots (load test:
+  # docker compose --profile load up -d).
+  new2:
+    <<: *new
+    ports: ["127.0.0.1:4103:3000"]
+    environment:
+      <<: *new-env
+      DB_URL: mongodb://mongo:27017/sbs_new2
+    profiles: [load]
+
+volumes:
+  slots:
