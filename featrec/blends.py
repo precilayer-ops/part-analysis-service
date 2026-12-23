@@ -115,15 +115,28 @@ def recognize_fillets(aag, exclude):
         radius, length, arc, ends = _blend_shape(face)
         if radius is None:
             continue
-        convex = _convex(face)
-        blend = {"faceIds": [fid], "totalLength": length, "radius": radius, "convex": convex,
-                 "contourLength": 0.0 if ends is None else radius * arc}  # (a sphere: none)
+        blend = _fillet_record(fid, face, radius, length, arc, ends)
         approaches = _fillet_approaches(aag, fid, arc, ends)
         if approaches is not None:
             blend["approaches"] = approaches
         blends[fid] = blend
     # The reference output reports every blend face as its own chain.
     return list(blends.values()), set(blends)
+
+
+def fillet(aag, fid):
+    """A blend face as a fillet chain of its own (None if the face is not a
+    cylinder, torus or sphere blend)."""
+    if aag.kinds[fid] not in (geom.CYLINDER, geom.TORUS, geom.SPHERE):
+        return None
+    face = aag.face(fid)
+    radius, length, arc, ends = _blend_shape(face)
+    return None if radius is None else _fillet_record(fid, face, radius, length, arc, ends)
+
+
+def _fillet_record(fid, face, radius, length, arc, ends):
+    return {"faceIds": [fid], "totalLength": length, "radius": radius, "convex": _convex(face),
+            "contourLength": 0.0 if ends is None else radius * arc}  # (a sphere: none)
 
 
 def _spring_links(aag, fid):

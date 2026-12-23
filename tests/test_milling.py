@@ -85,6 +85,15 @@ def test_closed_pocket():
     assert (bottom["maxLength"], bottom["maxWidth"]) == (pytest.approx(30), pytest.approx(20))
     assert sum(w["area"] for w in config["walls"]) == pytest.approx(2 * (30 + 20) * 6)
     assert len(f["freeFlat"]) == 6  # the top keeps its plane, now with a hole in it
+    # Each wall looks at the opposite one, 30 or 20 away (less the SDK's 0.05).
+    walls = sorted((w["contourLength"], w["maxHeight"], w["oppositeFaceDistance"])
+                   for w in config["walls"])
+    assert walls == [(pytest.approx(20), pytest.approx(6), pytest.approx(29.95))] * 2 + [
+        (pytest.approx(30), pytest.approx(6), pytest.approx(19.95))] * 2
+    assert config["clearance"] == pytest.approx(19.95)
+    assert bottom["outerContourLength"] == pytest.approx(100)
+    assert len(bottom["walls"]) == 4 and bottom["maxConcaveCurvature"] is None
+    assert config["filletChains"] == []
 
 
 def test_open_step_is_a_shoulder():

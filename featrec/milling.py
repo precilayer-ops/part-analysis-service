@@ -17,18 +17,22 @@ from collections import OrderedDict
 import numpy as np
 from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from OCP.BRepClass import BRepClass_FaceClassifier
+from OCP.BRepGProp import BRepGProp
 from OCP.BRepTools import BRepTools
 from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+from OCP.GProp import GProp_GProps
 from OCP.IntCurvesFace import IntCurvesFace_Intersector
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN
-from OCP.TopExp import TopExp_Explorer
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN, TopAbs_VERTEX
+from OCP.TopExp import TopExp, TopExp_Explorer
+from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Dir, gp_Lin, gp_Pnt2d, gp_Vec
 
-from . import geom
+from . import blends, geom
 from .aag import CONCAVE, SMOOTH
 from .lathe import boundary_points
 
@@ -41,6 +45,7 @@ REACH_START = 1e-3  # mm: rays start this far off the face
 RAY_BOX_GAP = 1e-3  # mm: face boxes are enlarged by this before the ray test
 RAY_CACHE = 2000  # face intersectors kept between rays
 FULL_TURN = 2 * math.pi - math.radians(2.0)
+OFF_FACE = 0.05  # mm: the SDK's side access rays (and a plane's opposite face) start this far off the face
 
 
 class _Rays:
@@ -72,8 +77,9 @@ class _Rays:
         self.cache[fid] = isect
         return isect
 
-    def _blocked(self, p, direction):
-        """True when the ray from p along the direction meets the part."""
+    def _crossed(self, p, direction):
+        """(line, ids of the faces whose box the ray from p crosses, nearest
+        box first)."""
         o = np.array([p.X(), p.Y(), p.Z()])
         d = np.array([direction.X(), direction.Y(), direction.Z()])
         d = d / np.linalg.norm(d)
@@ -86,13 +92,31 @@ class _Rays:
         near = np.where(moving, np.minimum(t1, t2), np.where(inside, -np.inf, np.inf))
         far = np.where(moving, np.maximum(t1, t2), np.where(inside, np.inf, -np.inf))
         t_near, t_far = near.max(axis=1), far.min(axis=1)
-        line = gp_Lin(p, gp_Dir(*d))
-        for i in np.nonzero(t_far >= np.maximum(t_near, REACH_START))[0]:
-            isect = self._intersector(int(i) + 1)
+        hit = np.nonzero(t_far >= np.maximum(t_near, REACH_START))[0]
+        return gp_Lin(p, gp_Dir(*d)), [int(i) + 1 for i in hit[np.argsort(t_near[hit])]]
+
+    def _blocked(self, p, direction):
+        """True when the ray from p along the direction meets the part."""
+        line, fids = self._crossed(p, direction)
+        for fid in fids:
+            isect = self._intersector(fid)
             isect.Perform(line, REACH_START, 1e9)
             if isect.NbPnt():
                 return True
         return False
+
+    def distance(self, p, direction):
+        """How far the ray from p along the direction goes before it meets
+        the part (None: it never does)."""
+        line, fids = self._crossed(p, direction)
+        best = None
+        for fid in fids:
+            isect = self._intersector(fid)
+            isect.Perform(line, REACH_START, 1e9)
+            for k in range(1, isect.NbPnt() + 1):
+                if best is None or isect.WParameter(k) < best:
+                    best = isect.WParameter(k)
+        return best
 
     def reachable(self, aag, fid, direction):
         """True when at least half of the sample points inside the face see
@@ -111,15 +135,19 @@ class _Rays:
         return False
 
     def side_axes(self, aag, fid, axes):
-        """The axes (along the face) a side milling tool can come along:
-        those along which some sample point of the face, just off it, sees
-        open space."""
+        """The axes along the face a side milling tool can come along: those
+        along which every sample point of the face (on a plane its boundary,
+        else a grid over it), OFF_FACE off it, sees open space."""
         face = aag.face(fid)
-        points = []
-        for u, v, p in _sample_points(face):
-            n = geom.face_normal_at(face, u, v)
-            points.append(p.Translated(n.Normalized().Multiplied(REACH_START)) if n else p)
-        return [a for a in axes if any(not self._blocked(p, a) for p in points)]
+        if aag.kinds[fid] == geom.PLANE:
+            off = _normal(aag, fid).Multiplied(OFF_FACE)
+            points = [p.Translated(off) for p in _corners_and_middles(face)]
+        else:
+            points = []
+            for u, v, p in _sample_points(face):
+                n = geom.face_normal_at(face, u, v)
+                points.append(p.Translated(n.Normalized().Multiplied(OFF_FACE)) if n else p)
+        return [a for a in axes if points and not any(self._blocked(p, a) for p in points)]
 
 
 def _sample_points(face):
@@ -142,6 +170,19 @@ def _sample_points(face):
         if points or grid >= REACH_GRID_MAX:
             return points
         grid *= 3
+
+
+def _corners_and_middles(face):
+    """The face's vertices and the middle of each of its edges."""
+    corners = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(face, TopAbs_VERTEX, corners)
+    points = [BRep_Tool.Pnt_s(TopoDS.Vertex_s(corners.FindKey(i))) for i in range(1, corners.Extent() + 1)]
+    exp = TopExp_Explorer(face, TopAbs_EDGE)
+    while exp.More():
+        c = BRepAdaptor_Curve(TopoDS.Edge_s(exp.Current()))
+        points.append(c.Value((c.FirstParameter() + c.LastParameter()) / 2))
+        exp.Next()
+    return points
 
 
 def _outer_contour(face):
@@ -305,7 +346,7 @@ def _axes(aag, rays, group):
     return axes
 
 
-def _configuration(aag, group, axis, walls_parallel):
+def _configuration(aag, rays, group, axis, walls_parallel):
     faces = sorted(group)
     bottoms = [f for f in faces if axis is not None and aag.kinds[f] == geom.PLANE
                and _normal(aag, f).Dot(axis) > 1 - ANG_TOL]
@@ -315,32 +356,49 @@ def _configuration(aag, group, axis, walls_parallel):
     if axis is not None:
         spans = [_extent(aag, f, axis) for f in faces]
         depth = max(hi for _, hi in spans) - min(lo for lo, _ in spans)
+    # Blends left over (between the floor and its walls) are the
+    # configuration's fillets.
+    fillets = [b for b in (blends.fillet(aag, f) for f in faces if f not in walls and f not in bottoms)
+               if b is not None]
+    fillet_faces = {f for b in fillets for f in b["faceIds"]}
+    wall_items = [_wall(aag, rays, f, axis) for f in walls]
+    curvature = {w["faceId"]: w["maxConcaveCurvature"] for w in wall_items}
+    distances = [w["oppositeFaceDistance"] for w in wall_items if w["oppositeFaceDistance"] is not None]
     bottom_items = []
     for f in bottoms:
         length, width = _in_plane_size(aag, f, axis)
+        # Its walls: met in a concave edge, or across a floor fillet.
+        sides = {nb for nb, link in aag.neighbors(f).items() if link.kind == CONCAVE and nb in group}
+        sides |= {w for nb in aag.neighbors(f) if nb in fillet_faces
+                  for w in aag.neighbors(nb) if w in curvature}
+        curved = [curvature[w] for w in sides if curvature.get(w) is not None]
         bottom_items.append({
             "faceId": f,
             "area": geom.face_area(aag.face(f)),
             "maxLength": length,
             "maxWidth": width,
-            "walls": sorted(nb for nb, link in aag.neighbors(f).items()
-                            if link.kind == CONCAVE and nb in group),
+            "outerContourLength": _outer_contour(aag.face(f))[1],
+            "maxConcaveCurvature": max(curved) if curved else None,
+            "walls": sorted(sides),
         })
     return {
         "axis": _json_dir(axis) if axis is not None else None,
         "depth": depth,
-        "faceIds": sorted(walls + bottoms),
-        "walls": [{"faceId": f, "area": geom.face_area(aag.face(f))} for f in walls],
+        "clearance": min(distances) if distances else None,
+        "faceIds": sorted(walls + bottoms + sorted(fillet_faces)),
+        "walls": wall_items,
         "bottomFaces": bottom_items,
+        "filletChains": fillets,
+        "outline": {"processingTime": 0, "contours": []},  # (empty in every SDK output)
     }
 
 
 def _pocket(aag, rays, group):
     axes = _axes(aag, rays, group)
     if axes:
-        configs = [_configuration(aag, group, a, True) for a in axes]
+        configs = [_configuration(aag, rays, group, a, True) for a in axes]
     else:  # nothing reachable: report it under its best-fitting axis
-        configs = [_configuration(aag, group, _axis(aag, group), False)]
+        configs = [_configuration(aag, rays, group, _axis(aag, group), False)]
     return {"faceIds": sorted(group), "configurations": configs}
 
 
@@ -379,19 +437,51 @@ def _shoulder_side(aag, fid):
     return {"normalAxis": _json_dir(_normal(aag, fid)), "faces": [_flat_face(aag, fid)]}
 
 
-def _side_face(aag, rays, fid):
-    """An outer cylinder milled with the side of the tool: its arc length,
-    its height along its axis and the axis directions a tool can come along.
-    (The SDK's curvature and opposite-face fields are not computed; they are
-    null on all but one reference part.)"""
-    surf = BRepAdaptor_Surface(aag.face(fid))
-    axis = gp_Vec(surf.Cylinder().Axis().Direction())
-    return {"faceId": fid, "area": geom.face_area(aag.face(fid)),
-            "contourLength": surf.Cylinder().Radius() * (surf.LastUParameter() - surf.FirstUParameter()),
-            "maxHeight": surf.LastVParameter() - surf.FirstVParameter(),
-            "maxConcaveCurvature": None, "oppositeFaceDistance": None,
-            "accessibleSideMillingAxes": [_json_dir(a) for a in
-                                          rays.side_axes(aag, fid, [axis, axis.Reversed()])]}
+def _wall(aag, rays, fid, axis=None):
+    """A face milled with the side of the tool (a pocket wall along axis,
+    or an outer cylinder): its length round the tool, its height, its
+    curvature where it is curved inwards, how far away the face it looks at
+    is, and the axes along the face a tool can come along."""
+    face = aag.face(fid)
+    surf = BRepAdaptor_Surface(face)
+    area = geom.face_area(face)
+    curvature = None
+    if aag.kinds[fid] == geom.CYLINDER:
+        cyl = surf.Cylinder()
+        length = cyl.Radius() * (surf.LastUParameter() - surf.FirstUParameter())
+        height = surf.LastVParameter() - surf.FirstVParameter()
+        if geom.is_internal(face):
+            curvature = 1 / cyl.Radius()
+        along = gp_Vec(cyl.Axis().Direction())
+        axes = [along, along.Reversed()]
+    else:
+        lo, hi = _extent(aag, fid, axis)
+        height = hi - lo
+        if aag.kinds[fid] == geom.PLANE:
+            across = axis.Crossed(_normal(aag, fid))
+            a_lo, a_hi = _extent(aag, fid, across.Normalized()) if across.Magnitude() > ANG_TOL else (0.0, 0.0)
+            length = a_hi - a_lo
+            pos = surf.Plane().Position()
+            u, v = gp_Vec(pos.XDirection()), gp_Vec(pos.YDirection())
+            axes = [u, v, u.Reversed(), v.Reversed()]
+        else:  # (a cone or freeform wall: its mean length across)
+            length = area / height if height > 0 else 0.0
+            axes = []
+    # The face it looks at: a ray along the normal from the face's middle
+    # (on a plane its centre of area, where that lies on the face).
+    u, v = geom.face_mid_uv(face)
+    origin, normal = surf.Value(u, v), geom.face_normal_at(face, u, v)
+    if aag.kinds[fid] == geom.PLANE:
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props)
+        if BRepClass_FaceClassifier(face, props.CentreOfMass(), 1e-6).State() == TopAbs_IN:
+            origin = props.CentreOfMass()
+    opposite = None if normal is None else rays.distance(origin, normal)
+    if opposite is not None and aag.kinds[fid] == geom.PLANE:
+        opposite -= OFF_FACE
+    return {"faceId": fid, "area": area, "contourLength": length, "maxHeight": height,
+            "maxConcaveCurvature": curvature, "oppositeFaceDistance": opposite,
+            "accessibleSideMillingAxes": [_json_dir(a) for a in rays.side_axes(aag, fid, axes)]}
 
 
 def _is_step(aag, group):
@@ -437,7 +527,7 @@ def recognize(aag, box, exclude, chamfer_faces):
                 link.kind == CONCAVE for link in aag.neighbors(f).values()):
             free_flat.append(_free_flat(aag, rays, f, chamfer_faces))
         elif aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f)):
-            side.append(_side_face(aag, rays, f))
+            side.append(_wall(aag, rays, f))
     return {
         "prismaticMilling": pockets,
         "freeFlat": free_flat,
