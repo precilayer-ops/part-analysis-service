@@ -89,3 +89,15 @@ def test_plate_with_holes_is_milling():
     assert "turnDiameters" not in res["features"]
     assert "nvFeatures" not in res["features"]  # the SDK writes it for turned bodies only
     assert len(res["features"]["holes"]) == 1
+
+
+def test_thin_disk_turned_all_over_is_lathe():
+    # A 76 mm disk 12.7 mm thick with a centre bore: thin, but every face is
+    # turned (as the image types it).
+    disk = BRepAlgoAPI_Cut(cyl(0, 38.1, 12.7), cyl(-1, 11.1, 15)).Shape()
+    assert body(disk)["type"] == "CNC_LATHE"
+    # With a hole off the axis it is a milled plate.
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-1, 25, 0), X), 3, 15).Shape()
+    res = body(BRepAlgoAPI_Cut(disk, hole).Shape())
+    assert res["type"] == "CNC_MILLING"
+    assert "nvFeatures" not in res["features"]

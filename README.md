@@ -111,6 +111,11 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | `nvFeatures`, all 81 parts: groove count as the app stores it / bodies with a `_turning.glb` | 77/81 / 22 of 22 | |
 | `nvFeatures` on the 22 lathe bodies: same cells and positions / total cell volume within 1% | 11/22 / 17/22 | |
 
+Lathe bodies: a body is turned when its outer turned faces go all the way
+round and reach at least half its radius. A thin disk (length under 0.2 of
+its diameter) is turned only when every face is turned; with milled features
+it is a milled plate (as the image types them).
+
 Chamfers: a plane or partial cone whose two longest sides meet their
 neighbours at sharp convex angles, or a plane bevelling a square corner
 unevenly (say 80 and 10 degrees) along two parallel edges. In a run of faces
@@ -118,7 +123,7 @@ all at chamfer angles (a chamfered outline, an octagon) only the narrow ones
 are chamfers: taken narrowest first, a face one chamfer bevels is not a
 chamfer itself (corner patches where chamfers meet bevel nothing). Checked
 afterwards on 40 new random parts: chamfer count 34/40 (28 with the earlier
-rule), `no_of_features` 32/40 (27). Left: some chamfers the image does not
+rule), `no_of_features` 33/40 (27), body type 40/40. Left: some chamfers the image does not
 report although they look the same as ones it does (1110, 1103), and dense
 parts (1156).
 

@@ -18,8 +18,9 @@ ANG_TOL = math.radians(0.5)
 TURNED_RADIUS_RATIO = 0.5
 # ...and at least one of them goes all the way round the axis.
 FULL_TURN = 2 * math.pi - math.radians(2.0)
-# Thin disks (length/diameter below this) are milled. Tentative: the reference
-# data has a milled disk at 0.13 and a turned one at 0.24.
+# Thin disks (length/diameter below this) are milled unless turned all over:
+# the reference data has a milled disk with milled features at 0.13 and
+# turned ones at 0.167 (every face turned) and 0.24.
 MIN_LENGTH_TO_DIAMETER = 0.2
 EDGE_SAMPLES = 24
 
@@ -268,14 +269,15 @@ def analyze(aag):
     outer = [f for f, c in cats.items() if c != "face" and f not in internal]
     outer_r = max((radial_extent(aag, loc, direction, [f])[0] for f in outer), default=0.0)
     if (rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax
-            or max((geom.u_span(aag.face(f)) for f in outer), default=0.0) < FULL_TURN
-            or (z_hi - z_lo) / (2 * rmax) < MIN_LENGTH_TO_DIAMETER):
+            or max((geom.u_span(aag.face(f)) for f in outer), default=0.0) < FULL_TURN):
         return "CNC_MILLING", {}, set(), None
 
     turn_planes, bore_planes = _split_planes(aag, cats, internal)
     bores = _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi)
     turned = set(outer) | turn_planes
     owned = turned | bore_planes | internal
+    if len(owned) < aag.n and (z_hi - z_lo) / (2 * rmax) < MIN_LENGTH_TO_DIAMETER:
+        return "CNC_MILLING", {}, set(), None
     body_type = "CNC_LATHE" if len(owned) == aag.n else "CNC_LATHE_MILLING"
 
     def ext(cat):

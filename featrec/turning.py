@@ -167,8 +167,9 @@ class Profile:
         xs = [p[0] for s in segs for p in (s.p0, s.p1)]
         self.x0, self.x1 = min(xs), max(xs)
         self.rmax = max(p[1] for s in segs for p in (s.p0, s.p1))
+        corners = [s.p0 for s in segs]  # (not the points arcs are split at)
         self._split_arcs()
-        self.chords = self._chords()
+        self.chords = self._chords(corners)
         for x, y, x_end in self.chords:
             self._split_at((x_end, y))
         self._number()
@@ -201,10 +202,10 @@ class Profile:
                     count += x0 + (p[1] - y0) * (x1 - x0) / (y1 - y0) > p[0]
         return count % 2 == 1
 
-    def _chords(self):
+    def _chords(self, corners):
         """(x, y, x_end) for every chord: from a corner of the section along
         constant y through removed material, to the section or the stock end."""
-        corners = {(round(s.p0[0], 9), round(s.p0[1], 9)): s.p0 for s in self.segs}
+        corners = {(round(x, 9), round(y, 9)): (x, y) for x, y in corners}
         chords = set()
         for x, y in sorted(corners.values()):
             if y < TOL or y > self.rmax - TOL:
