@@ -103,12 +103,24 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | lathe `bores` (faces, maxDiameter, length) | 10/11, 9 same values | 5/7, 5 same values |
 | `maximumTurnedState` (maxDiameter, length) | 11/11 | 11/11 |
 | `features.filletChains` | 55/59 (+4) | 4/4 (+12) |
-| `features.chamferChains` (same faces) | 179 of 244 (+65) | 96 of 97 (+19) |
+| `features.chamferChains` (same faces) | 197 of 244 (+30) | 97 of 97 (+3) |
+| chamfer count / `no_of_features` as the app stores them | 35/41 / 34/41 | 37/40 / 31/40 |
 | milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 34, 39, 43, 40, 43 of 43 | 31, 38, 37, 38, 38 of 40 |
 | `prismaticMilling` pockets with exact face sets | 89/131 (+67 extra) | 55/69 (+20) |
 | pocket count as the app stores it (feeds `no_of_features`) | 40/43 | 36/40 |
 | `nvFeatures`, all 81 parts: groove count as the app stores it / bodies with a `_turning.glb` | 77/81 / 22 of 22 | |
 | `nvFeatures` on the 22 lathe bodies: same cells and positions / total cell volume within 1% | 11/22 / 17/22 | |
+
+Chamfers: a plane or partial cone whose two longest sides meet their
+neighbours at sharp convex angles, or a plane bevelling a square corner
+unevenly (say 80 and 10 degrees) along two parallel edges. In a run of faces
+all at chamfer angles (a chamfered outline, an octagon) only the narrow ones
+are chamfers: taken narrowest first, a face one chamfer bevels is not a
+chamfer itself (corner patches where chamfers meet bevel nothing). Checked
+afterwards on 40 new random parts: chamfer count 34/40 (28 with the earlier
+rule), `no_of_features` 32/40 (27). Left: some chamfers the image does not
+report although they look the same as ones it does (1110, 1103), and dense
+parts (1156).
 
 Milling: faces joined by concave edges form pockets; a step of two planes
 is a shoulder when the tool reaches both faces and neither has another

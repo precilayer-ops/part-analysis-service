@@ -103,7 +103,9 @@ are not just fitted to the first set.
    exactly on 11 of 22 lathe bodies and within 1% on total volume on 17; most
    gaps come from the image cutting a tessellated model. Left: 1275, 433.
 5. Lathe `shafts` (79/81), bore threads, `maximumTurnedState` volume/contour.
-6. Chamfers (60/81 after the latest change) and `no_of_features` (59/81).
+6. Chamfers (60/81 after the latest change) and `no_of_features` (59/81); now
+   72/81 and 65/81, and 34/40 and 32/40 on 40 new parts. `no_of_features`
+   misses are now mostly pocket and free-flat grouping on dense parts.
 7. DFM min thickness / max clearance (limited by the image's licensed mesher)
    and edge accessibility.
 

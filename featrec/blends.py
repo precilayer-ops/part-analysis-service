@@ -7,7 +7,7 @@ from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Torus
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Sphere, GeomAbs_Torus
 
 from . import geom
 from .aag import CONVEX, SMOOTH
@@ -15,6 +15,10 @@ from .aag import CONVEX, SMOOTH
 HALF_TURN_TOL = math.radians(2.0)
 CHAMFER_MIN_ANGLE = math.radians(1.0)
 CHAMFER_MAX_ANGLE = math.radians(89.0)
+RAIL_RATIO = 1.1  # a chamfer's rails share clearly more boundary than its other sides
+PARALLEL_TOL = math.radians(0.5)
+SQUARE_TOL = math.radians(1.0)
+SHALLOW = math.radians(30.0)
 
 
 def _blend_radius_and_length(face):
@@ -89,17 +93,55 @@ def _chamfer_size(face):
     return width, geom.edge_length(main)
 
 
+def _shared(aag, link):
+    return sum(geom.edge_length(aag.edge(e)) for e in link.edges)
+
+
 def _rails(aag, fid):
     """The two neighbors sharing the longest boundary with the face."""
-    by_length = sorted(aag.neighbors(fid).items(),
-                       key=lambda kv: -sum(geom.edge_length(aag.edge(e)) for e in kv[1].edges))
-    return by_length[:2]
+    return sorted(aag.neighbors(fid).items(), key=lambda kv: -_shared(aag, kv[1]))[:2]
+
+
+def _sharp(link):
+    return link.kind == CONVEX and CHAMFER_MIN_ANGLE <= link.angle <= CHAMFER_MAX_ANGLE
+
+
+def _line_direction(aag, link):
+    """Direction of the single straight edge of a link, else None."""
+    if len(link.edges) != 1:
+        return None
+    curve = BRepAdaptor_Curve(aag.edge(link.edges[0]))
+    if curve.GetType() != GeomAbs_Line:
+        return None
+    return curve.Line().Direction()
+
+
+def _parallel_rails(aag, fid):
+    """For a plane bevelling a square corner unevenly (say 80 and 10
+    degrees), whose longest sides may meet other faces: the two neighbors
+    joined along parallel straight edges at sharp convex angles adding up to
+    90 degrees, one of them shallow (the longest such pair), or None. (Even
+    45-degree pairs on the short ends are sides of chamfered outlines.)"""
+    sharp = [(nb, l, _line_direction(aag, l)) for nb, l in aag.neighbors(fid).items() if _sharp(l)]
+    pairs = [((a, la), (b, lb)) for i, (a, la, da) in enumerate(sharp) for b, lb, db in sharp[i + 1:]
+             if da is not None and db is not None and da.IsParallel(db, PARALLEL_TOL)
+             and abs(la.angle + lb.angle - math.pi / 2) < SQUARE_TOL
+             and min(la.angle, lb.angle) < SHALLOW]
+    # A bevel runs along its rails, not across the face's ends.
+    length = _chamfer_size(aag.face(fid))[1]
+    pairs = [p for p in pairs if max(_shared(aag, l) for _, l in p) >= length / 2]
+    if not pairs:
+        return None
+    return max(pairs, key=lambda p: _shared(aag, p[0][1]) + _shared(aag, p[1][1]))
 
 
 def recognize_chamfers(aag, exclude):
     """A chamfer is a plane or partial cone whose two longest boundaries
-    both meet their neighbors at a sharp convex angle."""
-    chamfers = {}
+    both meet their neighbors at a sharp convex angle, and that is not
+    itself one of the two faces a narrower chamfer bevels (in a run of
+    faces all at chamfer angles, such as an octagon, the narrow ones are
+    the chamfers)."""
+    candidates = {}
     for fid in aag.ids():
         if fid in exclude or aag.kinds[fid] not in (geom.PLANE, geom.CONE):
             continue
@@ -107,11 +149,26 @@ def recognize_chamfers(aag, exclude):
         if aag.kinds[fid] == geom.CONE and geom.u_span(aag.face(fid)) >= 2 * math.pi - HALF_TURN_TOL:
             continue
         rails = _rails(aag, fid)
-        if len(rails) < 2 or not all(
-                l.kind == CONVEX and CHAMFER_MIN_ANGLE <= l.angle <= CHAMFER_MAX_ANGLE for _, l in rails):
-            continue
-        width, length = _chamfer_size(aag.face(fid))
-        chamfers[fid] = {"width": width, "length": length}
+        if len(rails) >= 2 and all(_sharp(l) for _, l in rails):
+            width, length = _chamfer_size(aag.face(fid))
+        else:
+            rails = _parallel_rails(aag, fid) if aag.kinds[fid] == geom.PLANE else None
+            if rails is None:
+                continue
+            (_, la), (_, lb) = rails
+            line = BRepAdaptor_Curve(aag.edge(la.edges[0])).Line()
+            width = line.Distance(BRepAdaptor_Curve(aag.edge(lb.edges[0])).Value(0.0))
+            length = max(_shared(aag, la), _shared(aag, lb))
+        # A corner patch between chamfers (all sides alike) bevels nothing.
+        others = [_shared(aag, l) for nb, l in aag.neighbors(fid).items() if nb not in dict(rails)]
+        bevels = not others or min(_shared(aag, l) for _, l in rails) > RAIL_RATIO * max(others)
+        candidates[fid] = {"width": width, "length": length,
+                           "rails": [nb for nb, _ in rails] if bevels else []}
+    chamfers, bevelled = {}, set()
+    for fid, c in sorted(candidates.items(), key=lambda kv: (kv[1]["width"], kv[0])):
+        if fid not in bevelled:
+            chamfers[fid] = c
+            bevelled.update(c["rails"])
     out = [{"faceIds": [f], "maxWidth": c["width"], "totalLength": c["length"]}
            for f, c in chamfers.items()]
     return out, set(chamfers)

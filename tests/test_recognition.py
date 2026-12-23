@@ -4,12 +4,13 @@ import math
 import pytest
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone,
-                             BRepPrimAPI_MakeCylinder)
+                             BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism)
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
@@ -137,6 +138,41 @@ def test_single_edge_chamfer():
     assert chain["maxWidth"] == pytest.approx(2.0 * math.sqrt(2), abs=1e-3)
     assert chain["totalLength"] == pytest.approx(60, abs=1e-3)
     assert res["features"]["filletChains"] == []
+
+
+def test_chamfered_corners_of_a_bar():
+    # A tall 10 x 10 bar with 1 mm chamfers on its long edges: the sides
+    # between the chamfers also meet their neighbours at 45 degrees along
+    # their long edges, but the narrow faces are the chamfers.
+    shape = box(10, 10, 60)
+    mk = BRepFilletAPI_MakeChamfer(shape)
+    for e in all_edges(shape):
+        if _is_z_edge(e):
+            mk.Add(1.0, e)
+    chains = body(mk.Shape())["features"]["chamferChains"]
+    assert len(chains) == 4
+    assert all(c["maxWidth"] == pytest.approx(math.sqrt(2), abs=1e-3) for c in chains)
+
+
+def test_uneven_bevel():
+    # A 10 degree bevel across a short block: its longest sides are the block's
+    # ends, so it is found by its two parallel rails (10 + 80 = 90 degrees).
+    tan = math.tan(math.radians(10))
+    pts = [(0, 0), (40, 0), (40, 20), (15, 20), (0, 20 - 15 * tan)]
+    wire = BRepBuilderAPI_MakePolygon()
+    for y, z in pts + pts[:1]:
+        wire.Add(gp_Pnt(0, y, z))
+    profile = BRepBuilderAPI_MakeFace(wire.Wire()).Face()
+    res = body(BRepPrimAPI_MakePrism(profile, gp_Vec(10, 0, 0)).Shape())
+    (chain,) = res["features"]["chamferChains"]
+    assert chain["maxWidth"] == pytest.approx(15 / math.cos(math.radians(10)), abs=1e-3)
+
+
+def _is_z_edge(edge):
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    c = BRepAdaptor_Curve(edge)
+    a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+    return abs(a.X() - b.X()) < 1e-9 and abs(a.Y() - b.Y()) < 1e-9
 
 
 def _is_x_edge_at(edge, y, z):
