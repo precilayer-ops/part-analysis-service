@@ -4,13 +4,14 @@ import math
 
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRep import BRep_Tool
+from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Ellipse, GeomAbs_Line
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Vec
 
 from . import geom
-from .aag import CONVEX
+from .aag import CONCAVE, CONVEX
 
 FULL_TURN_TOL = math.radians(2.0)
 RADIUS_TOL = 1e-3
@@ -28,20 +29,32 @@ def _vertices(face):
     return pts
 
 
-def _boundary_points(face):
+def _edge_points(edge, spline_ends=False):
+    """Points along an edge; with spline_ends only the ends of an edge that
+    is not a line, circle or ellipse."""
+    curve = BRepAdaptor_Curve(edge)
+    t0, t1 = curve.FirstParameter(), curve.LastParameter()
+    analytic = curve.GetType() in (GeomAbs_Line, GeomAbs_Circle, GeomAbs_Ellipse)
+    k = EDGE_SAMPLES if analytic or not spline_ends else 1
+    return [curve.Value(t0 + (t1 - t0) * i / k) for i in range(k + 1)]
+
+
+def _boundary_points(face, spline_ends=False):
     """Points sampled along the face's real (trimmed) boundary edges."""
     pts = []
     exp = TopExp_Explorer(face, TopAbs_EDGE)
     while exp.More():
-        curve = BRepAdaptor_Curve(TopoDS.Edge_s(exp.Current()))
-        t0, t1 = curve.FirstParameter(), curve.LastParameter()
-        pts += [curve.Value(t0 + (t1 - t0) * i / EDGE_SAMPLES) for i in range(EDGE_SAMPLES + 1)]
+        pts += _edge_points(TopoDS.Edge_s(exp.Current()), spline_ends)
         exp.Next()
     return pts
 
 
 def _axial_range(face, loc, direction):
-    return geom.axial_range(_boundary_points(face), loc, direction)
+    """Axial extent of a hole face. A cylinder wall is measured as the SDK
+    does: where it meets a curved face along a B-spline edge, from that
+    edge's ends (the rim's corners), not from its lowest point."""
+    return geom.axial_range(_boundary_points(face, geom.surface_kind(face) == geom.CYLINDER),
+                            loc, direction)
 
 
 def _cone_diameters(face, loc, direction):
@@ -66,13 +79,15 @@ def _candidates(aag, exclude):
 
 def _group(aag, cands):
     """Connected components of coaxial candidate faces. Steps connect through
-    planar rings bounded only by candidates (counterbore floors)."""
+    planar rings bounded only by candidates (counterbore floors: met
+    concavely from the wider side and convexly from the narrower one)."""
     def reachable(f):
-        for nb in aag.neighbors(f):
+        for nb, link in aag.neighbors(f).items():
             if nb in cands:
                 yield nb
             elif aag.kinds[nb] == geom.PLANE and all(x in cands for x in aag.neighbors(nb)):
-                yield from (x for x in aag.neighbors(nb) if x != f)
+                yield from (x for x, l in aag.neighbors(nb).items()
+                            if x != f and CONVEX in (link.kind, l.kind))
 
     seen, groups = set(), []
     for start in cands:
@@ -101,98 +116,199 @@ def _closes_full_turn(aag, comp, cands):
     return any(span >= 2 * math.pi - FULL_TURN_TOL for span in by_radius.values())
 
 
-def _closing_planes(aag, comp, direction):
-    """Planar faces bounded only by the hole (flat bottoms, counterbore floors)."""
-    planes = set()
-    for f in comp:
-        for nb in aag.neighbors(f):
-            if aag.kinds[nb] != geom.PLANE or nb in planes:
+def _radius(p, loc, dv):
+    r = gp_Vec(loc, p)
+    return r.Subtracted(dv.Multiplied(r.Dot(dv))).Magnitude()
+
+
+def _floors(aag, comp, loc, direction, radii):
+    """Planes square to the axis that floor a hole cylinder or cone: met
+    concavely by it and lying within its radius (or within the radius of the
+    floor they continue): counterbore floors and flat bottoms, even when
+    split into pieces or opening onto something else."""
+    dv = gp_Vec(direction)
+    floors, stack = set(), [(f, radii[f]) for f in comp]
+    while stack:
+        f, radius = stack.pop()
+        for nb, link in aag.neighbors(f).items():
+            if aag.kinds[nb] != geom.PLANE or nb in floors or nb in comp or link.kind != CONCAVE:
                 continue
-            if not all(x in comp for x in aag.neighbors(nb)):
+            face = aag.face(nb)
+            n = geom.normal_at_point(face, _vertices(face)[0])
+            if n is None or not n.IsParallel(dv, math.radians(1)):
                 continue
-            n = geom.normal_at_point(aag.face(nb), _vertices(aag.face(nb))[0])
-            if n is not None and n.IsParallel(gp_Vec(direction), math.radians(1)):
-                planes.add(nb)
-    return planes
+            if all(_radius(p, loc, dv) <= radius + RADIUS_TOL for p in _boundary_points(face)):
+                floors.add(nb)
+                stack.append((nb, radius))
+    return floors
+
+
+def _closed_by(aag, floors, faces):
+    """True when the floors are bounded only by the hole's own faces."""
+    return all(nb in faces for f in floors for nb in aag.neighbors(f))
+
+
+def _axis(face):
+    d = geom.axis_of(face)[1]
+    return [d.X(), d.Y(), d.Z()]
 
 
 def recognize(aag, exclude=frozenset()):
+    """Holes as the SDK reports them: coaxial internal cylinders and cones
+    going all the way round, with their floors. From the entrance down:
+    the narrowest cylinders are bores; a wider cylinder is a counterbore,
+    together with the step below it (the floor or cone leading to a smaller
+    diameter); a cone narrowing at the far end, or the floor there, is the
+    bottom (not counted in the depth); every other cone is a countersink.
+    A counterbore whose floor opens onto something that is not round (no
+    bore below it) leaves the hole not fully recognized."""
     cands = _candidates(aag, exclude)
     holes, used = [], set()
     for comp in _group(aag, cands):
         if not _closes_full_turn(aag, comp, cands):
             continue
         loc, direction, _ = cands[comp[0]]
-        faces = set(comp) | _closing_planes(aag, comp, direction)
+        dv = gp_Vec(direction)
+        diameters = {}
+        for f in comp:
+            if aag.kinds[f] == geom.CYLINDER:
+                diameters[f] = (2 * cands[f][2], 2 * cands[f][2])
+            else:
+                diameters[f] = _cone_diameters(aag.face(f), loc, direction)
+        floors = _floors(aag, comp, loc, direction, {f: d / 2 for f, (_, d) in diameters.items()})
+        faces = set(comp) | floors
+        for f in floors:
+            radii = [_radius(p, loc, dv) for p in _boundary_points(aag.face(f))]
+            diameters[f] = (2 * min(radii), 2 * max(radii))
 
         ranges = {f: _axial_range(aag.face(f), loc, direction) for f in faces}
         lo = min(r[0] for r in ranges.values())
         hi = max(r[1] for r in ranges.values())
 
         # The entrance is the axial end where hole faces meet outer faces convexly.
-        dv = gp_Vec(direction)
-
         def touches_outside(at):
             for f in comp:
                 for nb, link in aag.neighbors(f).items():
                     if nb in faces or link.kind != CONVEX:
                         continue
                     for eid in link.edges:
-                        p, _ = geom.edge_mid(aag.edge(eid))
-                        if abs(gp_Vec(loc, p).Dot(dv) - at) < 1e-3:
+                        if any(abs(gp_Vec(loc, p).Dot(dv) - at) < 1e-3
+                               for p in _edge_points(aag.edge(eid), spline_ends=True)):
                             return True
             return False
 
         open_lo, open_hi = touches_outside(lo), touches_outside(hi)
-        entrance = lo if open_lo or not open_hi else hi
-        open_ends = [at for at, is_open in ((lo, open_lo), (hi, open_hi)) if is_open]
+        sign = 1.0 if open_lo or not open_hi else -1.0
+        entrance = lo if sign > 0 else hi
+        # (near, far) distance of each face from the entrance.
+        span = {f: tuple(sorted((sign * (r[0] - entrance), sign * (r[1] - entrance)))) for f, r in ranges.items()}
+        bottom_at = max(far for _, far in span.values())
+        through = open_lo and open_hi
+        out = [-sign * c for c in direction.Coord()]  # from the far end out through the entrance
 
-        def at_end(f, ends):
-            return any(abs(r - at) < 1e-3 for r in ranges[f] for at in ends)
+        def toward_end(near, far):
+            """Unit axis pointing out through the hole end nearer to [near, far]."""
+            return out if near + far <= bottom_at else [-c for c in out]
 
-        # Countersinks are cones at an open end; a cone closing the far end
-        # of a blind hole is the drill tip and does not count towards depth.
-        countersinks, tips = [], set()
-        for f in comp:
-            if aag.kinds[f] != geom.CONE:
-                continue
-            d_min, d_max = _cone_diameters(aag.face(f), loc, direction)
-            if at_end(f, open_ends) and d_max - d_min >= 2 * RADIUS_TOL:
-                semi = BRepAdaptor_Surface(aag.face(f)).Cone().SemiAngle()
-                countersinks.append({"diameter": d_max,
-                                     "depth": ranges[f][1] - ranges[f][0],
-                                     "angle": math.degrees(2 * abs(semi))})
-            elif d_min < 2 * RADIUS_TOL and not at_end(f, open_ends):
-                tips.add(f)
-        depth_lo = min(ranges[f][0] for f in faces if f not in tips)
-        depth_hi = max(ranges[f][1] for f in faces if f not in tips)
+        # The bottom: a cone narrowing at the far end, or floors there that
+        # close the hole.
+        bottom = None
+        deepest = [f for f in faces if span[f][1] > bottom_at - 1e-3]
+        cones = [f for f in deepest if aag.kinds[f] == geom.CONE]
+        planes = sorted(f for f in deepest if f in floors and span[f][1] - span[f][0] < 1e-3)
+        if cones and len(cones) == 1 and _narrows(aag, cones[0], loc, dv, sign):
+            (f,) = cones
+            semi = BRepAdaptor_Surface(aag.face(f)).Cone().SemiAngle()
+            bottom = {"faceIds": [f], "axis": out,
+                      "bottomAngle": math.degrees(2 * abs(semi)), "depth": span[f][1] - span[f][0]}
+        elif planes and _closed_by(aag, planes, faces):
+            bottom = {"faceIds": planes, "axis": out, "bottomAngle": 180, "depth": 0}
+        bottom_faces = set(bottom["faceIds"]) if bottom else set()
 
-        # Merge coaxial cylinders of the same radius into segments.
-        segments = {}
-        for f in comp:
-            if aag.kinds[f] != geom.CYLINDER:
-                continue
-            key = round(cands[f][2] / RADIUS_TOL)
-            seg = segments.setdefault(key, {"diameter": 2 * cands[f][2], "lo": 1e300, "hi": -1e300})
-            seg["lo"] = min(seg["lo"], ranges[f][0])
-            seg["hi"] = max(seg["hi"], ranges[f][1])
-        segs = sorted(segments.values(),
-                      key=lambda s: min(abs(s["lo"] - entrance), abs(s["hi"] - entrance)))
-        min_d = min(s["diameter"] for s in segs)
+        # Cylinders of the same diameter that meet along the axis form one segment.
+        segments = []
+        for f in sorted((f for f in comp if aag.kinds[f] == geom.CYLINDER), key=lambda f: span[f]):
+            d = diameters[f][0]
+            seg = next((s for s in segments if abs(s["diameter"] - d) < 2 * RADIUS_TOL
+                        and span[f][0] <= s["far"] + 1e-3 and span[f][1] >= s["near"] - 1e-3), None)
+            if seg is None:
+                segments.append({"faceIds": [f], "diameter": d, "near": span[f][0], "far": span[f][1]})
+            else:
+                seg["faceIds"].append(f)
+                seg["near"], seg["far"] = min(seg["near"], span[f][0]), max(seg["far"], span[f][1])
+        segments.sort(key=lambda s: s["near"])
+        steps = [f for f in faces - bottom_faces if aag.kinds[f] != geom.CYLINDER]
+        # A floor opening onto something not round: the cylinder above is a
+        # counterbore even when nothing narrower follows.
+        open_floor = bool(floors - bottom_faces) and not _closed_by(aag, floors - bottom_faces, faces)
+        min_d = min((s["diameter"] for s in segments), default=0.0)
         bores, counterbores = [], []
-        for s in segs:
-            item = {"diameter": s["diameter"], "depth": s["hi"] - s["lo"]}
-            (bores if s["diameter"] - min_d < 2 * RADIUS_TOL else counterbores).append(item)
+        for s in segments:
+            item = {"faceIds": sorted(s["faceIds"]),
+                    "axis": _axis(aag.face(s["faceIds"][0])) if through else out,
+                    "diameter": s["diameter"], "depth": s["far"] - s["near"]}
+            below = sorted(f for f in steps if diameters[f][0] < s["diameter"] - 2 * RADIUS_TOL
+                           and any(nb in s["faceIds"] for nb in aag.neighbors(f)))
+            if s["diameter"] - min_d < 2 * RADIUS_TOL and not (open_floor and below and len(segments) == 1):
+                bores.append(item)
+            else:
+                counterbores.append({"faceIds": sorted(s["faceIds"] + below), "bores": item["faceIds"],
+                                     "axis": toward_end(s["near"], s["far"]),
+                                     "diameter": item["diameter"], "depth": item["depth"]})
+        counterbores.sort(key=lambda c: c["faceIds"])
+        countersinks = []
+        for f in sorted((f for f in comp if aag.kinds[f] == geom.CONE and f not in bottom_faces),
+                        key=lambda f: span[f]):
+            d_min, d_max = diameters[f]
+            semi = BRepAdaptor_Surface(aag.face(f)).Cone().SemiAngle()
+            countersinks.append({"faceIds": [f], "axis": _axis(aag.face(f)), "diameter": d_max,
+                                 "depth": span[f][1] - span[f][0], "angle": math.degrees(2 * abs(semi))})
+        depth = max(span[f][1] for f in faces - bottom_faces) - min(span[f][0] for f in faces)
 
         holes.append({
             "faceIds": sorted(faces),
-            "fullyRecognized": True,
-            "totalDepth": depth_hi - depth_lo,
-            "through": open_lo and open_hi,
+            "fullyRecognized": bool(bores),
+            "totalDepth": depth,
             "bores": bores,
-            "counterbores": counterbores,
+            "bottom": bottom,
             "countersinks": countersinks,
+            "counterbores": counterbores,
             "threads": [],
         })
         used |= faces
-    return holes, used
+    return _walk_order(aag, holes), used
+
+
+def _walk_order(aag, holes):
+    """Holes in the SDK's order: by lowest face id, each followed at once by
+    the holes touching it (depth first)."""
+    faces = [set(h["faceIds"]) for h in holes]
+    near = [{nb for f in fs for nb in aag.neighbors(f)} for fs in faces]
+    by_id = sorted(range(len(holes)), key=lambda i: min(faces[i]))
+    out, seen = [], set()
+    for first in by_id:
+        if first in seen:
+            continue
+        seen.add(first)
+        out.append(holes[first])
+        stack = [(first, iter(by_id))]
+        while stack:
+            i, rest = stack[-1]
+            j = next((j for j in rest if j not in seen and near[i] & faces[j]), None)
+            if j is None:
+                stack.pop()
+            else:
+                seen.add(j)
+                out.append(holes[j])
+                stack.append((j, iter(by_id)))
+    return out
+
+
+def _narrows(aag, f, loc, dv, sign):
+    """True when a cone face gets narrower going away from the entrance."""
+    pts = _boundary_points(aag.face(f))
+    t = [sign * gp_Vec(loc, p).Dot(dv) for p in pts]
+    near, far = min(t), max(t)
+    r_near = max(_radius(p, loc, dv) for p, x in zip(pts, t) if x < near + 1e-6)
+    r_far = max(_radius(p, loc, dv) for p, x in zip(pts, t) if x > far - 1e-6)
+    return r_far < r_near - RADIUS_TOL

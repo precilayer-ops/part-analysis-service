@@ -95,8 +95,14 @@ def _chamfer_size(face):
     if not far:
         return 0.0, geom.edge_length(main)
     curve = BRep_Tool.Curve_s(max(far, key=geom.edge_length), 0.0, 0.0)
-    on_far = [p for p in corners if GeomAPI_ProjectPointOnCurve(p, curve).LowerDistance() < ON_TOL]
+    on_far = [p for p in corners if _distance(p, curve) < ON_TOL]
     return min(min(p.Distance(q) for q in on_far) for p in ends), geom.edge_length(main)
+
+
+def _distance(p, curve):
+    """Distance from a point to a curve (infinite when it cannot be projected)."""
+    proj = GeomAPI_ProjectPointOnCurve(p, curve)
+    return proj.LowerDistance() if proj.NbPoints() else math.inf
 
 
 def _parallel(e1, e2):

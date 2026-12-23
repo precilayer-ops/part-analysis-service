@@ -57,28 +57,59 @@ def test_plain_box_has_no_features():
 def test_through_hole():
     res = body(cut(box(), drill(30, 20, 20, 5, 25)))
     (hole,) = res["features"]["holes"]
-    assert hole["through"]
     assert hole["totalDepth"] == pytest.approx(20, abs=1e-3)
-    assert hole["bores"] == [{"diameter": pytest.approx(10), "depth": pytest.approx(20, abs=1e-3)}]
-    assert hole["counterbores"] == [] and hole["countersinks"] == []
+    (bore,) = hole["bores"]
+    assert bore["faceIds"] == hole["faceIds"]
+    assert bore["diameter"] == pytest.approx(10) and bore["depth"] == pytest.approx(20, abs=1e-3)
+    assert hole["bottom"] is None and hole["counterbores"] == [] and hole["countersinks"] == []
+    assert hole["fullyRecognized"]
 
 
 def test_blind_hole_with_flat_bottom():
     res = body(cut(box(), drill(30, 20, 20, 4, 12)))
     (hole,) = res["features"]["holes"]
-    assert not hole["through"]
-    assert hole["bores"][0]["diameter"] == pytest.approx(8)
-    assert hole["bores"][0]["depth"] == pytest.approx(12, abs=1e-3)
+    (bore,) = hole["bores"]
+    assert bore["diameter"] == pytest.approx(8) and bore["depth"] == pytest.approx(12, abs=1e-3)
+    assert bore["axis"] == pytest.approx([0, 0, 1])  # out of the hole
     assert len(hole["faceIds"]) == 2  # wall + flat bottom
+    bottom = hole["bottom"]
+    assert bottom["faceIds"] == [f for f in hole["faceIds"] if f not in bore["faceIds"]]
+    assert (bottom["bottomAngle"], bottom["depth"]) == (180, 0)
+
+
+def test_drilled_hole_ends_in_its_point():
+    # A 118-degree drill point is the bottom and does not count in the depth.
+    tip = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(30, 20, 8), DOWN), 4, 0, 4 / math.tan(math.radians(59))).Shape()
+    shape = cut(cut(box(), drill(30, 20, 20, 4, 12)), tip)
+    (hole,) = body(shape)["features"]["holes"]
+    assert hole["totalDepth"] == pytest.approx(12, abs=1e-3)
+    assert hole["bottom"]["bottomAngle"] == pytest.approx(118)
+    assert hole["bottom"]["depth"] == pytest.approx(4 / math.tan(math.radians(59)))
+    assert hole["countersinks"] == []
 
 
 def test_counterbored_hole():
     shape = cut(cut(box(), drill(30, 20, 20, 3, 25)), drill(30, 20, 20, 5.5, 6))
     (hole,) = body(shape)["features"]["holes"]
     assert hole["bores"][0]["diameter"] == pytest.approx(6)
-    assert hole["counterbores"][0]["diameter"] == pytest.approx(11)
-    assert hole["counterbores"][0]["depth"] == pytest.approx(6, abs=1e-3)
+    (cbore,) = hole["counterbores"]
+    assert cbore["diameter"] == pytest.approx(11) and cbore["depth"] == pytest.approx(6, abs=1e-3)
+    assert len(cbore["faceIds"]) == 2 and len(cbore["bores"]) == 1  # wall and floor; the wall
+    assert cbore["axis"] == pytest.approx([0, 0, 1])
     assert hole["totalDepth"] == pytest.approx(20, abs=1e-3)
+
+
+def test_counterbored_from_both_sides():
+    # Same-size counterbores at both ends are two counterbores, each facing
+    # out of its own end.
+    shape = cut(box(), drill(30, 20, 20, 3, 25))
+    shape = cut(shape, drill(30, 20, 20, 5.5, 2))
+    shape = cut(shape, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 20, -1), gp_Dir(0, 0, 1)), 5.5, 3).Shape())
+    (hole,) = body(shape)["features"]["holes"]
+    cbores = hole["counterbores"]
+    assert [c["depth"] for c in cbores] == pytest.approx([2, 2], abs=1e-3)
+    assert sorted(c["axis"][2] for c in cbores) == pytest.approx([-1, 1])
+    assert hole["bores"][0]["depth"] == pytest.approx(16, abs=1e-3)
 
 
 def test_countersunk_hole():
