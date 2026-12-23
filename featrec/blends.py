@@ -4,9 +4,11 @@ import math
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
+from OCP.TopExp import TopExp, TopExp_Explorer
+from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
+from OCP.gp import gp_Vec
 from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Sphere, GeomAbs_Torus
 
 from . import geom
@@ -19,21 +21,76 @@ RAIL_RATIO = 1.1  # a chamfer's rails share clearly more boundary than its other
 PARALLEL_TOL = math.radians(0.5)
 SQUARE_TOL = math.radians(1.0)
 SHALLOW = math.radians(30.0)
+QUARTER_TOL = math.radians(1.0)
 # A corner lies on a chamfer's far side within this distance (mm).
 ON_TOL = 1e-4
 
 
-def _blend_radius_and_length(face):
+def _blend_shape(face):
+    """(radius, length along the blend, arc angle across it, the arc's
+    (u, v) ends, None for a spherical corner patch) of a blend face; radius
+    None when it is not one."""
+    surf = BRepAdaptor_Surface(face)
+    kind = surf.GetType()
+    u0, u1 = surf.FirstUParameter(), surf.LastUParameter()
+    v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+    if kind == GeomAbs_Cylinder:
+        vm = (v0 + v1) / 2
+        return surf.Cylinder().Radius(), v1 - v0, u1 - u0, ((u0, vm), (u1, vm))
+    if kind == GeomAbs_Torus:
+        t, um = surf.Torus(), (u0 + u1) / 2
+        return t.MinorRadius(), t.MajorRadius() * (u1 - u0), v1 - v0, ((um, v0), (um, v1))
+    if kind == GeomAbs_Sphere:
+        return surf.Sphere().Radius(), 0.0, math.pi / 2, None
+    return None, 0.0, 0.0, ()
+
+
+def _convex(face):
+    """A round (material inside the blend's curvature), not a concave fillet."""
     surf = BRepAdaptor_Surface(face)
     kind = surf.GetType()
     if kind == GeomAbs_Cylinder:
-        return surf.Cylinder().Radius(), surf.LastVParameter() - surf.FirstVParameter()
-    if kind == GeomAbs_Torus:
-        t = surf.Torus()
-        return t.MinorRadius(), t.MajorRadius() * (surf.LastUParameter() - surf.FirstUParameter())
+        return not geom.is_internal(face)
+    u, v = geom.face_mid_uv(face)
+    p, n = surf.Value(u, v), geom.face_normal_at(face, u, v)
     if kind == GeomAbs_Sphere:
-        return surf.Sphere().Radius(), 0.0
-    return None, 0.0
+        centre = surf.Sphere().Location()
+    else:  # torus: the centre of the minor circle through p
+        t = surf.Torus()
+        axis = gp_Vec(t.Axis().Direction())
+        radial = gp_Vec(t.Location(), p)
+        radial.Subtract(axis.Multiplied(radial.Dot(axis)))
+        centre = t.Location().Translated(radial.Normalized().Multiplied(t.MajorRadius()))
+    return gp_Vec(centre, p).Dot(gp_Vec(n.XYZ())) > 0
+
+
+def _fillet_approaches(aag, fid, arc, ends):
+    """The directions the fillet faces at the ends of its arc (at the
+    corners of a spherical corner patch), written by the SDK for quarter
+    turns only: the normal of the plane it runs into there, if any (exact),
+    else its own."""
+    if abs(arc - math.pi / 2) > QUARTER_TOL:
+        return None
+    face = aag.face(fid)
+    if ends is None:
+        normals = [geom.normal_at_point(face, BRep_Tool.Pnt_s(TopoDS.Vertex_s(v)))
+                   for v in _vertices(face)]
+    else:
+        normals = [geom.face_normal_at(face, u, v) for u, v in ends]
+    planes = [geom.face_normal_at(aag.face(nb), *geom.face_mid_uv(aag.face(nb)))
+              for nb, l in aag.neighbors(fid).items()
+              if l.kind == SMOOTH and aag.kinds[nb] == geom.PLANE]
+    out = []
+    for n in normals:
+        n = next((m for m in planes if m.IsParallel(n, PARALLEL_TOL) and m.Dot(n) > 0), n)
+        out.append({"angle": None, "axis": [float(f"{v:.6g}") for v in n.Coord()]})
+    return out
+
+
+def _vertices(face):
+    seen = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(face, TopAbs_VERTEX, seen)
+    return [seen.FindKey(i) for i in range(1, seen.Extent() + 1)]
 
 
 def recognize_fillets(aag, exclude):
@@ -55,17 +112,18 @@ def recognize_fillets(aag, exclude):
                 continue
         elif not smooth:
             continue
-        radius, length = _blend_radius_and_length(face)
+        radius, length, arc, ends = _blend_shape(face)
         if radius is None:
             continue
-        # Convex (round) when material is inside the blend's curvature.
-        convex = not geom.is_internal(face) if aag.kinds[fid] == geom.CYLINDER else None
-        blends[fid] = {"radius": radius, "length": length, "convex": convex}
-
+        convex = _convex(face)
+        blend = {"faceIds": [fid], "totalLength": length, "radius": radius, "convex": convex,
+                 "contourLength": 0.0 if ends is None else radius * arc}  # (a sphere: none)
+        approaches = _fillet_approaches(aag, fid, arc, ends)
+        if approaches is not None:
+            blend["approaches"] = approaches
+        blends[fid] = blend
     # The reference output reports every blend face as its own chain.
-    out = [{"faceIds": [f], "radius": b["radius"], "totalLength": b["length"],
-            "convex": b["convex"]} for f, b in blends.items()]
-    return out, set(blends)
+    return list(blends.values()), set(blends)
 
 
 def _spring_links(aag, fid):
@@ -170,22 +228,55 @@ def recognize_chamfers(aag, exclude):
         # Full-turn cones are turned features, not milled chamfers.
         if aag.kinds[fid] == geom.CONE and geom.u_span(aag.face(fid)) >= 2 * math.pi - HALF_TURN_TOL:
             continue
-        rails = _rails(aag, fid)
+        rails, uneven = _rails(aag, fid), False
         if len(rails) < 2 or not all(_sharp(l) for _, l in rails):
             rails = _parallel_rails(aag, fid) if aag.kinds[fid] == geom.PLANE else None
             if rails is None:
                 continue
+            uneven = True
         width, length = _chamfer_size(aag.face(fid))
         # A corner patch between chamfers (all sides alike) bevels nothing.
         others = [_shared(aag, l) for nb, l in aag.neighbors(fid).items() if nb not in dict(rails)]
         bevels = not others or min(_shared(aag, l) for _, l in rails) > RAIL_RATIO * max(others)
         candidates[fid] = {"width": width, "length": length,
-                           "rails": [nb for nb, _ in rails] if bevels else []}
+                           "rails": [nb for nb, _ in rails] if bevels else [],
+                           "sized": bevels or uneven, "sides": [nb for nb, _ in rails]}
     chamfers, bevelled = {}, set()
     for fid, c in sorted(candidates.items(), key=lambda kv: (kv[1]["width"], kv[0])):
         if fid not in bevelled:
             chamfers[fid] = c
             bevelled.update(c["rails"])
-    out = [{"faceIds": [f], "maxWidth": c["width"], "totalLength": c["length"]}
-           for f, c in chamfers.items()]
+    out = []
+    for f, c in chamfers.items():
+        if c["sized"] and c["width"] > 0:
+            links = aag.neighbors(f)
+            order = _wire_order(aag, f)
+            rails = sorted(c["sides"], key=lambda nb: min(order.get(e, len(order)) for e in links[nb].edges))
+            out.append({"faceIds": [f], "totalLength": c["length"], "maxWidth": c["width"],
+                        "approaches": [_approach(aag, nb, links[nb]) for nb in rails]})
+        else:
+            # A corner patch, or a bevel with no side parallel to its
+            # longest edge: the SDK gives it no size.
+            out.append({"faceIds": [f], "totalLength": None, "maxWidth": None})
     return out, set(chamfers)
+
+
+def _wire_order(aag, fid):
+    """{edge id: position} of the face's edges, in the face's own order."""
+    order = {}
+    exp = TopExp_Explorer(aag.face(fid), TopAbs_EDGE)
+    while exp.More():
+        order.setdefault(aag.edge_map.FindIndex(exp.Current()), len(order))
+        exp.Next()
+    return order
+
+
+def _approach(aag, nb, link):
+    """How a tool reaches a chamfer from one of its rails: along the rail's
+    normal (none for a curved rail), at the chamfer's angle to that axis
+    (to half a degree, and axes to 6 digits, as the SDK writes them)."""
+    axis = None
+    if aag.kinds[nb] == geom.PLANE:
+        n = geom.normal_at_point(aag.face(nb), geom.edge_mid(aag.edge(link.edges[0]))[0])
+        axis = [float(f"{v:.6g}") for v in n.Coord()]
+    return {"angle": round((90.0 - math.degrees(link.angle)) * 2) / 2, "axis": axis}
