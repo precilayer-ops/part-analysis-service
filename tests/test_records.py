@@ -30,9 +30,9 @@ def _same(a, b):
 def _check(expected, got):
     assert len(expected) == len(got)
     for e, g in zip(expected, got):
+        assert list(e) == list(g)  # same fields, same order
         e = {k: v for k, v in e.items() if k not in IGNORE}
         g = {k: v for k, v in g.items() if k not in IGNORE}
-        assert list(e) == list(g)  # same fields, same order
         bad = {k: (e[k], g[k]) for k in e if not _same(e[k], g[k])}
         assert not bad
 
@@ -48,6 +48,14 @@ def test_same_documents_as_the_old_app():
     parent = got["staging"]["_id"]
     assert all(row["stagingPartsDataId"] == parent for key in TABLES for row in got[key])
     assert "createdAt" in got["holes"][0] and "createdAt" not in got["warnings"][0]
+
+
+def test_answers_order_like_mongoose():
+    got = records.build(json.load(open(os.path.join(HERE, "records_input.json"))), "synth part.stp")
+    staging, hole, warning = (records.answer(d) for d in (got["staging"], got["holes"][0], got["warnings"][0]))
+    assert list(staging)[-4:] == ["_id", "createdAt", "updatedAt", "__v"]
+    assert list(hole)[-4:] == ["_id", "__v", "createdAt", "updatedAt"]
+    assert list(warning)[-2:] == ["_id", "__v"]
 
 
 def test_javascript_rounding_and_or():

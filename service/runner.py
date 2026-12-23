@@ -110,9 +110,9 @@ class Runner:
                 "message": "Files processed and uploaded successfully",
                 "status": True,
                 "quaoarResponseFiles": files,
-                "stagingPartResponse": records.to_json(recs["staging"]),
+                "stagingPartResponse": records.answer(recs["staging"]),
                 "filesS3Data": upload,
-                "partsDescriptionData": [records.to_json(recs[k]) for k in TABLE_ORDER],
+                "partsDescriptionData": [[records.answer(d) for d in recs[k]] for k in TABLE_ORDER],
             }
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)

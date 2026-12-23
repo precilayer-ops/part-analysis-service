@@ -168,14 +168,18 @@ def _string_array(v):
     return [_cast_string(x) for x in (v if isinstance(v, list) else [v])]
 
 
-def _doc(fields, now, timestamps=True):
+def _doc(fields, now, timestamps=True, created=False):
     """A saved Mongoose document: _id, the schema's fields that are set,
-    createdAt/updatedAt where the schema has timestamps, and __v."""
+    createdAt/updatedAt where the schema has timestamps, and __v, which
+    insertMany puts before the timestamps and create (created) after them."""
     doc = {"_id": ObjectId()}
     doc.update({k: _store(v) for k, v in fields.items() if v is not None})
+    if not created:
+        doc["__v"] = 0
     if timestamps:
         doc["createdAt"] = doc["updatedAt"] = now
-    doc["__v"] = 0
+    if created:
+        doc["__v"] = 0
     return doc
 
 
@@ -404,7 +408,7 @@ def build(doc, original_name, now=None):
     "shafts": [...], "axis_bores": [...]} for the featrec JSON doc."""
     now = now or dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     fields = staging_fields(doc, original_name)
-    staging = _doc({k: fields[k] for k in STAGING_ORDER}, now)
+    staging = _doc({k: fields[k] for k in STAGING_ORDER}, now, created=True)
     parent = staging["_id"]
     features = get(doc, "parts", 0, "bodies", 0, "features")
     out = {"staging": staging, "holes": [], "warnings": [], "grooves": [], "shafts": [], "axis_bores": []}
@@ -450,6 +454,14 @@ def save(db, records):
     for key in ("holes", "warnings", "grooves", "shafts", "axis_bores"):
         if records[key]:
             db[COLLECTIONS[key]].insert_many(records[key])
+
+
+def answer(doc):
+    """A saved document as the app's answers showed it (Mongoose's toJSON):
+    _id moves after the schema's fields."""
+    tail = [k for k in doc if k in ("__v", "createdAt", "updatedAt")]
+    keys = [k for k in doc if k != "_id" and k not in tail] + ["_id"] + tail
+    return to_json({k: doc[k] for k in keys})
 
 
 def to_json(value):

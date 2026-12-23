@@ -87,7 +87,8 @@ def test_upload_to_result(service, db, tmp_path):
     plain, colored = files[2]["glb"][:2]
     assert plain.endswith("My_Part__v2__0-1-1-1_1.glb") and colored.endswith("_1_colored.glb")
     for url in (files[0]["json"], files[1]["png"], plain, colored):
-        s3.head_object(Bucket="outputs", Key=url.split(".amazonaws.com/", 1)[1])
+        head = s3.head_object(Bucket="outputs", Key=url.split(".amazonaws.com/", 1)[1])
+        assert head["ContentType"] == "application/octet-stream"  # (what the app's SDK sent)
     staging = db[records.COLLECTIONS["staging"]].find_one()
     assert str(staging["_id"]) == result["stagingPartResponse"]["_id"]
     assert staging["bboxDx_mm"] == 40 and staging["numFaces"] == 6 and staging["name"]

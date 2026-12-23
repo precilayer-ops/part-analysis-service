@@ -75,7 +75,8 @@ class Storage:
                        key=lambda f: (OUTPUT_ORDER.get(extension(f), 3), f))
         bucket = self.s.quaoar_bucket
         with ThreadPoolExecutor(UPLOAD_THREADS) as pool:
-            for future in [pool.submit(self.s3.upload_file, os.path.join(out_dir, f), bucket, f"{folder}/{f}")
+            for future in [pool.submit(self.s3.upload_file, os.path.join(out_dir, f), bucket, f"{folder}/{f}",
+                                       ExtraArgs={"ContentType": "application/octet-stream"})
                            for f in files]:
                 future.result()
         out = []
