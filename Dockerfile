@@ -1,6 +1,7 @@
-# Warm feature-recognition service: python -m featrec.server (see featrec/server.py).
+# The file processing service: python -m service.app (see docs/ARCHITECTURE.md).
 FROM python:3.11-slim AS build
-RUN pip install --no-cache-dir --target /deps cadquery-ocp==7.7.2 numpy==2.4.6 pillow==13.0.0 \
+COPY requirements.txt /src/requirements.txt
+RUN pip install --no-cache-dir --target /deps -r /src/requirements.txt \
  && rm -rf /deps/vtkmodules /deps/vtk.py /deps/bin \
  && apt-get update && apt-get install -y --no-install-recommends binutils \
  && find /deps -name "*.so*" -exec strip --strip-unneeded {} + 2>/dev/null; true
@@ -22,9 +23,10 @@ COPY --from=build /gl/usr/lib/x86_64-linux-gnu/ /usr/lib/x86_64-linux-gnu/
 COPY --from=build /deps /usr/local/lib/python3.11/site-packages
 COPY featrec /app/featrec
 COPY --from=build /src/_raycast.so /app/featrec/_raycast.so
+COPY service /app/service
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1 PORT=8080
-EXPOSE 8080
+ENV PYTHONUNBUFFERED=1 PORT=3000
+EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"
-CMD ["python", "-m", "featrec.server"]
+  CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ['PORT'], timeout=4)"
+CMD ["python", "-m", "service.app"]

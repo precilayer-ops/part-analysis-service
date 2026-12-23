@@ -9,9 +9,9 @@ writes the same JSON structure that app reads
 
 ```powershell
 py -3.11 -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pip install -r requirements-dev.txt
 .venv\Scripts\python -m featrec input.stp output.json -image -gltf -gltfWithColors
-.venv\Scripts\python -m pytest -q tests
+.venv\Scripts\python -m pytest -q tests   # MongoDB tests use MONGO_TEST_URL (default mongodb://127.0.0.1:27018)
 ```
 
 The DFM thickness and clearance use a small C ray caster
@@ -32,41 +32,48 @@ Next to `output.json` they write, named as the SDK names them:
 | `-gltf` | `output_<part id>_<body>.glb` (one primitive per face) and `..._dfm.glb` (empty: DFM does not run) |
 | `-gltfWithColors` | `output_<part id>_<body>_colored.glb`, faces colored by feature |
 
-## Service (what `8xp_ndcs_quaoar_app` calls)
+## Service (replaces `8xp_ndcs_quaoar_app`)
 
-Worker processes load OCCT once (~3 s) and stay up, so a request costs only
-its processing time. One worker handles one file at a time.
+`python -m service.app` answers the old app's API exactly (same requests,
+answers, S3 keys and MongoDB records; see `docs/ARCHITECTURE.md`), so the
+frontend needs no change. One container per deployment, with the same
+env file the old app's pm2 process used:
 
 ```powershell
-docker build -t featrec:0.1.0 .
-docker run -d --name featrec --restart unless-stopped -p 8080:8080 -e WORKERS=2 featrec:0.1.0
+docker build -t featrec:0.2.0 .   # the tag is service.VERSION
+docker run -d --name featrec-dev --restart unless-stopped -p 3001:3000 --env-file .env.development -v /var/lib/featrec/slots:/var/lib/featrec/slots -e HOST_SLOTS=2 featrec:0.2.0
 ```
+
+- `POST /api/v1/process` (multipart `file`, max 250 MB) and
+  `GET /api/v1/check-status/<jobId>`: as the old app. A status check waits
+  up to `STATUS_WAIT` seconds for the job to finish, so the frontend usually
+  gets the result on its first check.
+- `GET /hello` as the old app; `GET /health` → 200 when MongoDB answers.
+- Jobs live in MongoDB (`file_processing_jobs`, kept 90 days); Redis is not
+  used. A job interrupted by a restart is run again once, then failed.
 
 | Setting | Default | |
 |---|---|---|
-| `WORKERS` | CPU count | parallel files; each idle worker uses ~110 MB |
-| `JOB_TIMEOUT` | 300 | seconds; a timed-out worker is killed and replaced |
-| `PORT` | 8080 | |
+| `DB_URL`, `AWS_REGION`, `AWS_S3_QUOTATION_FILES_BUCKET_NAME`, `AWS_S3_QUAOAR_BUCKET_NAME` | required | as the old app; `ENV_FILE` may name a file to read them from |
+| `PORT` | 3000 | |
+| `WORKERS` | 1 | files this container processes at once |
+| `MIN_WORKERS` | 0 | CAD worker processes kept loaded (~110 MB each) |
+| `IDLE_SECONDS` | 600 | an idle worker above `MIN_WORKERS` exits after this |
+| `RECYCLE_AFTER` | 200 | a worker is replaced after this many files |
+| `JOB_TIMEOUT` | 300 | seconds; the worker is killed and the file fails |
+| `WORKER_MEMORY_MB` | 3000 | a worker above this is killed and the file fails |
+| `HOST_SLOTS` | 0 (off) | files at once across all containers sharing `SLOTS_DIR` |
+| `LARGE_FILE_MB` | 30 | a larger file takes every slot |
+| `STATUS_WAIT` | 20 | seconds a status check waits |
 
-Memory: a worker needs about 300 MB for typical parts (median upload 32 KB;
-99% are under 1.3 MB). Very large files need about 30x their size while
-OCCT translates the STEP file: the 75 MB part 085DAP1326 (24k faces) peaks
-at 2.1 GB. Give the container `WORKERS` x that for the largest files you
-expect, or those workers are killed (the request gets a 500 and the worker
-is replaced).
+A worker loads OCCT once (~3 s) and then costs only each file's processing
+time. Memory: about 300 MB for typical parts (median upload 32 KB; 99% are
+under 1.3 MB); very large files need about 30x their size while OCCT reads
+them (the 75 MB part 085DAP1326 peaks at 2.1 GB), hence the slots.
 
-- `POST /process?name=<name>&ext=stp|step`, body = the STEP file →
-  `200 {"processingTime": s, "files": {"<name>.json": base64, ...}}` with the
-  files the SDK writes for `-image -gltf -gltfWithColors`. Errors: 400 bad
-  name/extension, 413 over 512 MB, 422 file could not be processed, 504 timeout.
-- `GET /health` → 200 (the server listens only once every worker is warm).
-
-The app sets `FEATREC_URL` (e.g. `http://127.0.0.1:8080`) instead of
-`SDK_IMAGE_NAME`, and `QUEUE_CONCURRENCY` to `WORKERS`.
-
-Measured on 40 random parts (median 34 KB), container with 2 CPUs:
-0.34 s median per file (p90 1.1 s), 3 files/s with 2 workers; the licensed
-image logs 8.3 s median of processing per file plus its start-up per run.
+Measured on 40 random parts (median 34 KB), 2 CPUs: 0.34 s median of
+processing per file (p90 1.1 s); the licensed image logs 8.3 s median plus
+its start-up per run.
 
 ## Compare with the licensed Quaoar image
 

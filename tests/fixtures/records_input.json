@@ -1,0 +1,44 @@
+{
+ "file": "/tmp/x/input.stp", "unitScaleFactor": 25.4, "originalUnitString": "inch",
+ "parts": [{"name": "SYNTH-1", "bodies": [{
+  "processingTime": 0.4321, "type": "CNC_LATHE_MILLING",
+  "summary": {"numVertices": 40, "numEdges": 60, "numFaces": 22, "num3dMilledFaces": 1, "numSolids": 1,
+   "bboxDx": 50.125, "bboxDy": 20.005, "bboxDz": 20.0049999, "totalEdgeLength": 812.3456,
+   "totalFaceArea": 4567.891, "total3dFaceArea": 12.345, "totalVolume": 15000.5,
+   "faceAreas": [0.1, 0.2, 0.3, 100.005]},
+  "unrecognized": [],
+  "semanticCodes": {"warnings": [{"code": 12, "label": "Thin wall", "faceIds": [3, 4], "vertexIds": [7]},
+                                 {"code": 3, "label": "Deep hole"}]},
+  "dfm": {"thicknessAnalysis": {"maxThickness": 19.9, "minThickness": 0.75}, "clearanceAnalysis": {"maxClearance": 0, "minClearance": 2.5}},
+  "features": {
+   "maximumTurnedState": {"maxDiameter": 20.015, "length": 50.125},
+   "turnDiameters": [{}, {}], "turnTapers": [{}], "turnContours": [], "turnFaces": [{}, {}, {}],
+   "bores": [
+    {"maximumState": {"maxDiameter": 8.005, "length": 30.5, "contourLength": 4}, "boreTapers": [{}],
+     "threads": [{"majorDiameter": 8, "minorDiameter": 6.647, "pitch": 1.25, "length": 12.005}]},
+    {"maximumState": {"maxDiameter": 0, "length": 5}},
+    {}
+   ],
+   "shafts": [{"faceIds": [1, 2], "diameter": 20.015, "length": 50.125}, {"faceIds": [5], "diameter": 0, "length": 3}],
+   "holes": [
+    {"faceIds": [10, 11, 12], "fullyRecognized": true, "totalDepth": 12.345,
+     "bores": [{"diameter": 6.6, "depth": 10.005}, {"diameter": 5.5, "depth": 2.345}],
+     "countersinks": [{"diameter": 12.4, "depth": 2.9, "angle": 90}],
+     "counterbores": [{"diameter": 11, "depth": 6.8}],
+     "threads": [{"majorDiameter": 6, "minorDiameter": 4.917, "pitch": 1, "length": 9.5}]},
+    {"faceIds": [13], "fullyRecognized": false, "totalDepth": 4},
+    {"fullyRecognized": true, "bores": [{"diameter": 0, "depth": 3}]}
+   ],
+   "filletChains": [{"radius": 1.5, "totalLength": 10.25}, {"radius": null, "totalLength": 3}, {"radius": 0.5, "totalLength": 4}],
+   "chamferChains": [{"maxWidth": 0.5, "totalLength": 62.83}, {"maxWidth": null, "totalLength": null}],
+   "prismaticMilling": [{"configurations": [{"walls": [{"area": 12.345}, {"area": 0.005}], "bottomFaces": [{"area": 30.1}]}]},
+                        {"configurations": "x"}, {}],
+   "freeFlat": [{"area": 100.004}, {"area": 0.001}], "sideMilling": [{"area": 2.5}], "endMilling": [],
+   "shoulders": [{"primary": {"faces": [{"area": 4.4}, {"area": 1.1}]}, "secondary": {"faces": []}},
+                 {"secondary": {"faces": [{"area": 0.333}]}}],
+   "latheObstructions": [],
+   "nvFeatures": {"nvGrooves": [{"cellId": 4, "segmentIds": [1, 2], "basicPosition": [1.5, "x"], "vertexIds": [9],
+                                 "volume": 12.3456, "minDiameter": 16, "maxDiameter": 20.015, "maxLength": 3.005}]}
+  }
+ }]}]
+}

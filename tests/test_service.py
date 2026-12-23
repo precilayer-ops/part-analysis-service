@@ -1,0 +1,112 @@
+"""The service end to end: upload, processing by a real CAD worker, S3
+(simulated by moto), MongoDB (at MONGO_TEST_URL) and the status answer."""
+import dataclasses
+import os
+import time
+import uuid
+
+import boto3
+import pytest
+from moto import mock_aws
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+from pymongo import MongoClient
+from pymongo.errors import ServerSelectionTimeoutError
+from starlette.testclient import TestClient
+
+from service import VERSION, records
+from service.app import create_app
+from service.jobs import Jobs
+from service.runner import Runner
+from service.settings import Settings
+from service.storage import Storage
+from service.workers import HostSlots, Pool
+
+MONGO = os.environ.get("MONGO_TEST_URL", "mongodb://127.0.0.1:27018")
+REGION = "ap-south-1"
+
+
+@pytest.fixture
+def db():
+    client = MongoClient(MONGO, serverSelectionTimeoutMS=1500)
+    try:
+        client.admin.command("ping")
+    except ServerSelectionTimeoutError:
+        pytest.skip(f"no MongoDB at {MONGO}")
+    name = f"featrec_test_{uuid.uuid4().hex[:8]}"
+    yield client[name]
+    client.drop_database(name)
+
+
+@pytest.fixture
+def service(db, tmp_path):
+    with mock_aws():
+        s3 = boto3.client("s3", region_name=REGION)
+        for bucket in ("quotes", "outputs"):
+            s3.create_bucket(Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": REGION})
+        s = dataclasses.replace(
+            Settings(db_url="x", region=REGION, quotation_bucket="quotes", quaoar_bucket="outputs"),
+            jobs_dir=str(tmp_path / "jobs"), status_wait=60)
+        jobs = Jobs(db)
+        pool = Pool(s)
+        runner = Runner(s, jobs, Storage(s, s3), pool, HostSlots(0, ""), db)
+        runner.start()
+        try:
+            yield TestClient(create_app(s, jobs, Storage(s, s3), runner, db)), s3, s
+        finally:
+            runner.stop.set()
+            pool.close()
+
+
+def _step(tmp_path):
+    path = str(tmp_path / "block.stp")
+    writer = STEPControl_Writer()
+    writer.Transfer(BRepPrimAPI_MakeBox(40, 20, 10).Shape(), STEPControl_AsIs)
+    writer.Write(path)
+    return path
+
+
+def test_upload_to_result(service, db, tmp_path):
+    client, s3, s = service
+    with open(_step(tmp_path), "rb") as fh:
+        r = client.post("/api/v1/process", files={"file": ("My Part (v2).stp", fh, "application/step")})
+    assert r.status_code == 200
+    job = r.json()["jobId"]
+    upload = job["data"]
+    assert upload["originalname"] == "My Part (v2).stp" and upload["key"].endswith("_MyPartv2.stp")
+    assert upload["location"] == f"https://quotes.s3.{REGION}.amazonaws.com/{upload['key']}"
+    assert s3.head_object(Bucket="quotes", Key=upload["key"])["ContentLength"] == upload["size"]
+
+    started = time.monotonic()
+    answer = client.get(f"/api/v1/check-status/{job['id']}").json()  # waits for the result
+    assert answer["status"] == "completed" and time.monotonic() - started < 60
+    result = answer["result"]
+    assert result["status"] is True and answer["jobsInQueue"] == 0
+    files = result["quaoarResponseFiles"]
+    assert list(files[0]) == ["json"] and list(files[1]) == ["png"] and list(files[2]) == ["glb"]
+    plain, colored = files[2]["glb"][:2]
+    assert plain.endswith("My_Part__v2__0-1-1-1_1.glb") and colored.endswith("_1_colored.glb")
+    for url in (files[0]["json"], files[1]["png"], plain, colored):
+        s3.head_object(Bucket="outputs", Key=url.split(".amazonaws.com/", 1)[1])
+    staging = db[records.COLLECTIONS["staging"]].find_one()
+    assert str(staging["_id"]) == result["stagingPartResponse"]["_id"]
+    assert staging["bboxDx_mm"] == 40 and staging["numFaces"] == 6 and staging["name"]
+    assert os.listdir(s.jobs_dir) == []  # nothing left on disk
+    assert db["file_processing_jobs"].find_one()["version"] == VERSION
+
+
+def test_a_bad_file_completes_with_the_apps_error(service, tmp_path):
+    client, _, _ = service
+    r = client.post("/api/v1/process", files={"file": ("broken.stp", b"not a step file", "text/plain")})
+    answer = client.get(f"/api/v1/check-status/{r.json()['jobId']['id']}").json()
+    assert answer["status"] == "completed"
+    assert answer["result"]["status"] is False and answer["result"]["error"] == "Failed to process files"
+
+
+def test_requests_the_app_rejects(service):
+    client, _, _ = service
+    assert client.post("/api/v1/process", data={"x": "1"}).json() == {"error": "No file uploaded"}
+    r = client.get("/api/v1/check-status/does-not-exist")
+    assert r.status_code == 404 and r.json() == {"success": False, "message": "Job not found"}
+    assert client.get("/hello").json() == {"message": "Quaoar microservice is running"}
+    assert client.get("/health").json() == {"status": "ok"}
