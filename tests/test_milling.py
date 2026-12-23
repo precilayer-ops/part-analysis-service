@@ -117,3 +117,25 @@ def test_boss_on_a_plate_is_a_shaft():
     assert shaft["diameter"] == pytest.approx(12)
     assert shaft["length"] == pytest.approx(15)
     assert shaft["axis"] == pytest.approx([0, 0, 1])
+
+
+def test_milled_faces_three_axes():
+    # A block with a pocket and a drilled hole: every plane is listed, the
+    # hole's faces are not.
+    block = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 10), box(10, 10, 4, 30, 20, 10)).Shape()
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 20, -1), gp_Dir(0, 0, 1)), 3, 12).Shape()
+    f = features(BRepAlgoAPI_Cut(block, hole).Shape())
+    faces = {x["faceId"]: x for x in f["milledFaces3Axes"]}
+    (hole_feature,) = f["holes"]
+    assert not set(hole_feature["faceIds"]) & set(faces)
+    assert len(faces) == 11 and all(x["surfaceType"] == "plane" for x in faces.values())
+    (bottom,) = f["prismaticMilling"][0]["configurations"][0]["bottomFaces"]
+    floor = faces[bottom["faceId"]]
+    assert [a["type"] for a in floor["millingAxes"]] == ["endMilling"] + ["sideMilling"] * 4
+    assert floor["millingAxes"][0] == {"type": "endMilling", "millingAxis": [0, 0, 1],
+                                       "isMachinable": True, "isAccessible": True}
+    assert not any(a["isMachinable"] for a in floor["millingAxes"][1:])  # a floor is end milled
+    assert floor["clearance"] is None and set(floor["pointDepths"]) == {6.0}
+    wall = faces[bottom["walls"][0]]
+    assert wall["localDepth"] == pytest.approx(6)
+    assert round(wall["clearance"], 6) in (20, 30)  # the opposite wall

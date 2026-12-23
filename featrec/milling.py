@@ -48,7 +48,7 @@ FULL_TURN = 2 * math.pi - math.radians(2.0)
 OFF_FACE = 0.05  # mm: the SDK's side access rays (and a plane's opposite face) start this far off the face
 
 
-class _Rays:
+class Rays:
     """Tests whether a tool can reach a face straight along a direction.
 
     A ray is tested only against the faces whose bounding box it crosses;
@@ -140,7 +140,7 @@ class _Rays:
         else a grid over it), OFF_FACE off it, sees open space."""
         face = aag.face(fid)
         if aag.kinds[fid] == geom.PLANE:
-            off = _normal(aag, fid).Multiplied(OFF_FACE)
+            off = face_normal(aag, fid).Multiplied(OFF_FACE)
             points = [p.Translated(off) for p in _corners_and_middles(face)]
         else:
             points = []
@@ -197,13 +197,13 @@ def _outer_contour(face):
     return geom.face_area(filled), length
 
 
-def _normal(aag, fid):
+def face_normal(aag, fid):
     face = aag.face(fid)
     n = geom.face_normal_at(face, *geom.face_mid_uv(face))
     return n.Normalized()
 
 
-def _json_dir(v):
+def json_dir(v):
     return [0 if abs(c) < 1e-9 else round(c, 6) for c in (v.X(), v.Y(), v.Z())]
 
 
@@ -282,7 +282,7 @@ def _axis(aag, group):
         total = 0.0
         for f in group:
             if aag.kinds[f] == geom.PLANE:
-                d = _normal(aag, f).Dot(axis)
+                d = face_normal(aag, f).Dot(axis)
                 ok = d > 1 - ANG_TOL or abs(d) < ANG_TOL
             elif aag.kinds[f] == geom.CYLINDER:
                 ok = abs(abs(gp_Vec(geom.axis_of(aag.face(f))[1]).Dot(axis)) - 1) < ANG_TOL
@@ -290,7 +290,7 @@ def _axis(aag, group):
                 ok = False
             total += geom.face_area(aag.face(f)) if ok else 0.0
         return total
-    options = [_normal(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
+    options = [face_normal(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
     options += [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in sorted(group)
                 if aag.kinds[f] == geom.CYLINDER]
     return max(options, key=fits) if options else None
@@ -299,7 +299,7 @@ def _axis(aag, group):
 def _parallel(aag, fid, axis):
     """True when the face runs along the axis (a wall for that axis)."""
     if aag.kinds[fid] == geom.PLANE:
-        return abs(_normal(aag, fid).Dot(axis)) < ANG_TOL
+        return abs(face_normal(aag, fid).Dot(axis)) < ANG_TOL
     if aag.kinds[fid] == geom.CYLINDER:
         return abs(abs(gp_Vec(geom.axis_of(aag.face(fid))[1]).Dot(axis)) - 1) < ANG_TOL
     return False
@@ -308,7 +308,7 @@ def _parallel(aag, fid, axis):
 def _through_axis(aag, group):
     """A direction every face of the group runs along (a cut through the
     part), pointing towards a positive coordinate; None if there is none."""
-    planes = [_normal(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
+    planes = [face_normal(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
     options = list(AXES) + [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in sorted(group)
                             if aag.kinds[f] == geom.CYLINDER]
     options += [a.Crossed(b) for a in planes for b in planes if a.Crossed(b).Magnitude() > 1e-3][:1]
@@ -328,7 +328,7 @@ def _axes(aag, rays, group):
     floors = sorted((f for f in group if aag.kinds[f] == geom.PLANE and any(
         link.kind in (CONCAVE, SMOOTH) and nb in group for nb, link in aag.neighbors(f).items())),
         key=lambda f: -geom.face_area(aag.face(f)))
-    options = [_normal(aag, f) for f in floors if rays.reachable(aag, f, _normal(aag, f))]
+    options = [face_normal(aag, f) for f in floors if rays.reachable(aag, f, face_normal(aag, f))]
     through = _through_axis(aag, group)
     if through is not None:
         # In a cut through the part, a floor counts only as the bottom of a
@@ -339,7 +339,7 @@ def _axes(aag, rays, group):
     axes, covered = [], set()
     for axis in options:
         faces = {f for f in group if _parallel(aag, f, axis) or (
-            aag.kinds[f] == geom.PLANE and _normal(aag, f).Dot(axis) > 1 - ANG_TOL)}
+            aag.kinds[f] == geom.PLANE and face_normal(aag, f).Dot(axis) > 1 - ANG_TOL)}
         if faces - covered:
             axes.append(axis)
             covered |= faces
@@ -349,7 +349,7 @@ def _axes(aag, rays, group):
 def _configuration(aag, rays, group, axis, walls_parallel):
     faces = sorted(group)
     bottoms = [f for f in faces if axis is not None and aag.kinds[f] == geom.PLANE
-               and _normal(aag, f).Dot(axis) > 1 - ANG_TOL]
+               and face_normal(aag, f).Dot(axis) > 1 - ANG_TOL]
     walls = [f for f in faces if f not in bottoms
              and (not walls_parallel or _parallel(aag, f, axis))]
     depth = 0.0
@@ -382,7 +382,7 @@ def _configuration(aag, rays, group, axis, walls_parallel):
             "walls": sorted(sides),
         })
     return {
-        "axis": _json_dir(axis) if axis is not None else None,
+        "axis": json_dir(axis) if axis is not None else None,
         "depth": depth,
         "clearance": min(distances) if distances else None,
         "faceIds": sorted(walls + bottoms + sorted(fillet_faces)),
@@ -403,7 +403,7 @@ def _pocket(aag, rays, group):
 
 
 def _flat_face(aag, fid):
-    length, width = _in_plane_size(aag, fid, _normal(aag, fid))
+    length, width = _in_plane_size(aag, fid, face_normal(aag, fid))
     return {"faceId": fid, "area": geom.face_area(aag.face(fid)),
             "maxLength": length, "maxWidth": width}
 
@@ -416,7 +416,7 @@ def _free_flat(aag, rays, fid, chamfer_faces):
     """A free flat as the SDK describes it: its own plane axes (u, v), its
     size along them, its outer contour, and how a tool reaches it."""
     face = aag.face(fid)
-    normal = _normal(aag, fid)
+    normal = face_normal(aag, fid)
     pos = BRepAdaptor_Surface(face).Plane().Position()
     u, v = gp_Vec(pos.XDirection()), gp_Vec(pos.YDirection())
     u_lo, u_hi = _extent(aag, fid, u)
@@ -424,17 +424,17 @@ def _free_flat(aag, rays, fid, chamfer_faces):
     outer_area, outer_length = _outer_contour(face)
     side = rays.side_axes(aag, fid, [u, v, u.Reversed(), v.Reversed()])
     return {"faceId": fid, "isChamfer": fid in chamfer_faces,
-            "normalAxis": _json_dir(normal),
+            "normalAxis": json_dir(normal),
             "endMillingAccessible": rays.reachable(aag, fid, normal),
-            "accessibleSideMillingAxes": [_json_dir(a) for a in side],
+            "accessibleSideMillingAxes": [json_dir(a) for a in side],
             "area": geom.face_area(face),
             "outerContourArea": outer_area, "outerContourLength": outer_length,
-            "uAxis": _json_dir(u), "vAxis": _json_dir(v),
+            "uAxis": json_dir(u), "vAxis": json_dir(v),
             "uLength": u_hi - u_lo, "vLength": v_hi - v_lo}
 
 
 def _shoulder_side(aag, fid):
-    return {"normalAxis": _json_dir(_normal(aag, fid)), "faces": [_flat_face(aag, fid)]}
+    return {"normalAxis": json_dir(face_normal(aag, fid)), "faces": [_flat_face(aag, fid)]}
 
 
 def _wall(aag, rays, fid, axis=None):
@@ -458,7 +458,7 @@ def _wall(aag, rays, fid, axis=None):
         lo, hi = _extent(aag, fid, axis)
         height = hi - lo
         if aag.kinds[fid] == geom.PLANE:
-            across = axis.Crossed(_normal(aag, fid))
+            across = axis.Crossed(face_normal(aag, fid))
             a_lo, a_hi = _extent(aag, fid, across.Normalized()) if across.Magnitude() > ANG_TOL else (0.0, 0.0)
             length = a_hi - a_lo
             pos = surf.Plane().Position()
@@ -481,7 +481,7 @@ def _wall(aag, rays, fid, axis=None):
         opposite -= OFF_FACE
     return {"faceId": fid, "area": area, "contourLength": length, "maxHeight": height,
             "maxConcaveCurvature": curvature, "oppositeFaceDistance": opposite,
-            "accessibleSideMillingAxes": [_json_dir(a) for a in rays.side_axes(aag, fid, axes)]}
+            "accessibleSideMillingAxes": [json_dir(a) for a in rays.side_axes(aag, fid, axes)]}
 
 
 def _is_step(aag, group):
@@ -503,14 +503,14 @@ def recognize(aag, box, exclude, chamfer_faces):
     cand = {f for f in aag.ids() if f not in exclude}
     stock = {f for f in cand if aag.kinds[f] == geom.PLANE and _on_box(aag, f, box)}
     groups = _pockets(aag, cand - stock - chamfer_faces)
-    rays = _Rays(aag)
+    rays = Rays(aag)
     pockets, shoulders, end_milling, owned = [], [], [], set()
     for group in groups:
         owned |= group
         if _is_step(aag, group):
             # Two planes in one concave edge: a shoulder when the tool reaches
             # both, end milling of the floor when the wall is blocked.
-            reach = [f for f in sorted(group) if rays.reachable(aag, f, _normal(aag, f))]
+            reach = [f for f in sorted(group) if rays.reachable(aag, f, face_normal(aag, f))]
             if len(reach) == 2:
                 primary, secondary = sorted(group, key=lambda f: -geom.face_area(aag.face(f)))
                 shoulders.append({"primary": _shoulder_side(aag, primary),

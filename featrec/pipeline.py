@@ -4,7 +4,7 @@ import hashlib
 import pathlib
 import time
 
-from . import blends, dfm, export, holes, lathe, loader, milling, raycast, summary
+from . import blends, dfm, export, holes, lathe, loader, milled, milling, raycast, summary
 from .aag import AAG
 
 SDK_NAME = "8xParts Feature Recognition"
@@ -17,7 +17,7 @@ FEATURE_ORDER = (
     "shafts", "mainTurningAxis", "turnDiameters", "turnTapers", "turnContours", "turnFaces",
     "bores", "holes", "threads", "filletChains", "chamferChains", "prismaticMilling",
     "concentricPockets", "shoulders", "freeFlat", "sideMilling", "endMilling",
-    "maximumTurnedState", "nvFeatures")
+    "milledFaces3Axes", "maximumTurnedState", "nvFeatures")
 
 
 def inspect_body(solid):
@@ -29,12 +29,15 @@ def inspect_body(solid):
     hole_list, used = holes.recognize(aag, turned)
     used |= turned
     chamfers, chamfer_faces = blends.recognize_chamfers(aag, used)
-    milling_features, pocket_faces = milling.recognize(
-        aag, summary.bounding_box(solid), used, chamfer_faces)
+    box = summary.bounding_box(solid)
+    milling_features, pocket_faces = milling.recognize(aag, box, used, chamfer_faces)
     # Corner blends inside pockets belong to the pocket, not to a fillet chain.
     fillets, _ = blends.recognize_fillets(aag, used | pocket_faces)
+    milled_faces = []
     if body_type == "CNC_MILLING":
         milling_features["shafts"] = milling.recognize_shafts(aag)
+        milled_faces = milled.recognize(aag, meshes, box, milling_features,
+                                        {f for h in hole_list for f in h["faceIds"]})
     access, warnings = dfm.accessibility(aag)
     features = {
         **lathe_features,
@@ -45,6 +48,7 @@ def inspect_body(solid):
         "filletChains": fillets,
         "chamferChains": chamfers,
         **milling_features,
+        "milledFaces3Axes": milled_faces,  # (empty on lathe bodies, as in the SDK)
     }
     if lathe_features:
         features["concentricPockets"] = []  # (empty on every reference lathe body)
