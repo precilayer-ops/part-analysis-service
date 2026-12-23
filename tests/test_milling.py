@@ -13,7 +13,7 @@ def box(x, y, z, dx, dy, dz):
 
 
 def features(shape):
-    return inspect_body(extract_solids(shape)[0])["features"]
+    return inspect_body(extract_solids(shape)[0])[1]["features"]
 
 
 def test_plain_block_is_six_free_flats():

@@ -117,18 +117,17 @@ def _pad4(b, fill=b"\0"):
     return b + fill * (-len(b) % 4)
 
 
-def write_glb(path, meshes, name, colors=None):
-    """One mesh, one triangle primitive per face. With colors ({face id:
-    rgb}), each primitive gets the material of its color and is named
-    Face_<id>."""
-    pos = [_gltf_axes(p).astype(np.float32) if len(p) else np.zeros((0, 3), np.float32)
+def _buffers(meshes):
+    """Buffer data for meshes [(positions, normals, triangles)] in OCCT axes:
+    (accessors, bufferViews, body, [primitive without material])."""
+    pos = [_gltf_axes(np.asarray(p, float)).astype(np.float32) if len(p) else np.zeros((0, 3), np.float32)
            for p, _, _ in meshes]
-    nrm = [_gltf_axes(n).astype(np.float32) if len(n) else np.zeros((0, 3), np.float32)
-           for _, n, _ in meshes]
+    nrm = [_gltf_axes(np.asarray(v, float)).astype(np.float32) if len(v) else np.zeros((0, 3), np.float32)
+           for _, v, _ in meshes]
     idx = []
     for p, (_, _, t) in zip(pos, meshes):
         kind = np.uint16 if len(p) < 65536 else np.uint32
-        idx.append(t.astype(kind).ravel())
+        idx.append(np.asarray(t).astype(kind).ravel())
     pos_bytes = b"".join(p.tobytes() for p in pos)
     nrm_bytes = b"".join(n.tobytes() for n in nrm)
     idx_parts, offsets, at = [], [], 0
@@ -157,21 +156,38 @@ def write_glb(path, meshes, name, colors=None):
         accessors.append({"bufferView": 2, "byteOffset": off,
                           "componentType": 5123 if i.dtype == np.uint16 else 5125,
                           "count": len(i), "type": "SCALAR"})
+    views = [
+        {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes), "byteStride": 12,
+         "target": 34962},
+        {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(nrm_bytes),
+         "byteStride": 12, "target": 34962},
+        {"buffer": 0, "byteOffset": len(pos_bytes) + len(nrm_bytes),
+         "byteLength": len(idx_bytes), "target": 34963},
+    ]
+    prims = [{"attributes": {"NORMAL": n + k, "POSITION": k}, "indices": 2 * n + k, "mode": 4}
+             for k in range(n)]
+    return accessors, views, pos_bytes + nrm_bytes + idx_bytes, prims
+
+
+def _material(rgb, index):
+    return {"name": f"mat_{index}", "doubleSided": True,
+            "pbrMetallicRoughness": {"baseColorFactor": list(rgb) + [1.0]}}
+
+
+def write_glb(path, meshes, name, colors=None):
+    """One mesh, one triangle primitive per face. With colors ({face id:
+    rgb}), each primitive gets the material of its color and is named
+    Face_<id>."""
+    accessors, views, body, primitives = _buffers(meshes)
     materials, material_of = [], {}
-    primitives = []
-    for k in range(n):
-        prim = {"attributes": {"NORMAL": n + k, "POSITION": k}, "indices": 2 * n + k, "mode": 4}
+    for k, prim in enumerate(primitives):
         if colors is not None:
             rgb = colors.get(k + 1, GRAY)
             if rgb not in material_of:
                 material_of[rgb] = len(materials)
-                materials.append({"name": f"mat_{len(materials)}", "doubleSided": True,
-                                  "pbrMetallicRoughness": {
-                                      "baseColorFactor": [c / 255 for c in rgb] + [1.0]}})
+                materials.append(_material([c / 255 for c in rgb], len(materials)))
             prim["material"] = material_of[rgb]
             prim["name"] = f"Face_{k + 1}"
-        primitives.append(prim)
-    body = pos_bytes + nrm_bytes + idx_bytes
     doc = {
         "asset": {"generator": GENERATOR, "version": "2.0"},
         "scene": 0,
@@ -179,18 +195,41 @@ def write_glb(path, meshes, name, colors=None):
         "nodes": [{"mesh": 0, "name": name}],
         "meshes": [{"name": name, "primitives": primitives}],
         "accessors": accessors,
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes), "byteStride": 12,
-             "target": 34962},
-            {"buffer": 0, "byteOffset": len(pos_bytes), "byteLength": len(nrm_bytes),
-             "byteStride": 12, "target": 34962},
-            {"buffer": 0, "byteOffset": len(pos_bytes) + len(nrm_bytes),
-             "byteLength": len(idx_bytes), "target": 34963},
-        ],
+        "bufferViews": views,
         "buffers": [{"byteLength": len(body)}],
     }
     if materials:
         doc["materials"] = materials
+    _write_glb_file(path, doc, body)
+
+
+# Turning cell colors, as the SDK draws them.
+CELL_COLORS = {"profile": (1.0, 1.0, 1.0), "nvStep": (0.451, 0.569, 0.745),
+               "nvGroove": (0.784, 0.353, 0.980), "nvHole": (1.0, 0.667, 0.784)}
+
+
+def write_cells_glb(path, groups):
+    """The turning GLB: under a node "cells", one mesh per group [(name,
+    [(positions, normals, triangles)])], each in its CELL_COLORS material."""
+    accessors, views, body, primitives = _buffers([m for _, meshes in groups for m in meshes])
+    meshes, at = [], 0
+    for k, (name, group) in enumerate(groups):
+        for prim in primitives[at:at + len(group)]:
+            prim["material"] = k
+        meshes.append({"name": name, "primitives": primitives[at:at + len(group)]})
+        at += len(group)
+    doc = {
+        "asset": {"generator": GENERATOR, "version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"children": list(range(1, len(groups) + 1)), "name": "cells"}]
+        + [{"mesh": k, "name": name} for k, (name, _) in enumerate(groups)],
+        "meshes": meshes,
+        "materials": [_material(CELL_COLORS[name], k) for k, (name, _) in enumerate(groups)],
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": len(body)}],
+    }
     _write_glb_file(path, doc, body)
 
 

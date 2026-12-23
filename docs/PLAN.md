@@ -97,8 +97,11 @@ are not just fitted to the first set.
 2. Pocket (`prismaticMilling`) areas (56/81) and counts (72/81); now 63/81
    and 74/81. Left: grouping differences on dense parts (1156, 229, 335,
    433) and faces the image calls chamfers (1083, 1106: see item 6).
-3. `_turning.glb` for lathe parts (missing on 20 parts).
-4. `nvFeatures` contents, mainly `nvGrooves` (74/81).
+3. `_turning.glb` for lathe parts (missing on 20 parts); now written on the
+   same 22 bodies as the image, same layout and colors.
+4. `nvFeatures` contents, mainly `nvGrooves` (74/81); now 77/81. Cells match
+   exactly on 11 of 22 lathe bodies and within 1% on total volume on 17; most
+   gaps come from the image cutting a tessellated model. Left: 1275, 433.
 5. Lathe `shafts` (79/81), bore threads, `maximumTurnedState` volume/contour.
 6. Chamfers (60/81 after the latest change) and `no_of_features` (59/81).
 7. DFM min thickness / max clearance (limited by the image's licensed mesher)

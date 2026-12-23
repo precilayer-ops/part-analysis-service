@@ -30,7 +30,7 @@ def drill(x, y, top, radius, depth):
 
 
 def body(shape):
-    return inspect_body(extract_solids(shape)[0])
+    return inspect_body(extract_solids(shape)[0])[1]
 
 
 def all_edges(shape):

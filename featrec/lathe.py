@@ -9,7 +9,7 @@ from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Vec
 
-from . import geom
+from . import geom, turning
 from .aag import CONCAVE, SMOOTH
 
 ANG_TOL = math.radians(0.5)
@@ -255,11 +255,12 @@ def _plane_width(aag, loc, direction, fid):
 
 
 def analyze(aag):
-    """Returns (type, lathe features, faces they own) for a body; type is
-    CNC_MILLING with no features when the body is not turned."""
+    """Returns (type, lathe features, faces they own, turning profile) for a
+    body; type is CNC_MILLING with no features or profile when the body is
+    not turned."""
     axes = candidate_axes(aag)
     if not axes:
-        return "CNC_MILLING", {}, set()
+        return "CNC_MILLING", {}, set(), None
     best = axes[0]
     loc, direction, cats = best["loc"], best["dir"], best["cats"]
     rmax, z_lo, z_hi = radial_extent(aag, loc, direction)
@@ -269,7 +270,7 @@ def analyze(aag):
     if (rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax
             or max((geom.u_span(aag.face(f)) for f in outer), default=0.0) < FULL_TURN
             or (z_hi - z_lo) / (2 * rmax) < MIN_LENGTH_TO_DIAMETER):
-        return "CNC_MILLING", {}, set()
+        return "CNC_MILLING", {}, set(), None
 
     turn_planes, bore_planes = _split_planes(aag, cats, internal)
     bores = _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi)
@@ -280,6 +281,9 @@ def analyze(aag):
     def ext(cat):
         return sorted(f for f in outer if cats[f] == cat)
 
+    profile = turning.build(aag.solid, loc, direction, {f: aag.kinds[f] for f in cats})
+    if profile is not None:
+        direction = profile.direction  # front first, as the SDK orients it
     features = {
         "mainTurningAxis": [direction.X(), direction.Y(), direction.Z()],
         "turnDiameters": ext("diameter"),
@@ -288,7 +292,7 @@ def analyze(aag):
         "turnFaces": sorted(turn_planes),
         "bores": bores,
         "maximumTurnedState": {"maxDiameter": 2 * rmax, "length": z_hi - z_lo},
-        # The SDK's -nv turning profile (only on turned bodies); not built yet.
-        "nvFeatures": {"segments": [], "nvSteps": [], "nvBores": [], "nvGrooves": []},
+        "nvFeatures": profile.features() if profile is not None else
+        {"segments": [], "nvSteps": [], "nvBores": [], "nvGrooves": []},
     }
-    return body_type, features, owned
+    return body_type, features, owned, profile

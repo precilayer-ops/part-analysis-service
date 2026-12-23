@@ -40,8 +40,8 @@ frontend needs no change. One container per deployment, with the same
 env file the old app's pm2 process used:
 
 ```powershell
-docker build -t featrec:0.2.0 .   # the tag is service.VERSION
-docker run -d --name featrec-dev --restart unless-stopped -p 3001:3000 --env-file .env.development -v /var/lib/featrec/slots:/var/lib/featrec/slots -e HOST_SLOTS=2 featrec:0.2.0
+docker build -t featrec:0.3.0 .   # the tag is service.VERSION
+docker run -d --name featrec-dev --restart unless-stopped -p 3001:3000 --env-file .env.development -v /var/lib/featrec/slots:/var/lib/featrec/slots -e HOST_SLOTS=2 featrec:0.3.0
 ```
 
 - `POST /api/v1/process` (multipart `file`, max 250 MB) and
@@ -107,6 +107,8 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 34, 39, 43, 40, 43 of 43 | 31, 38, 37, 38, 38 of 40 |
 | `prismaticMilling` pockets with exact face sets | 89/131 (+67 extra) | 55/69 (+20) |
 | pocket count as the app stores it (feeds `no_of_features`) | 40/43 | 36/40 |
+| `nvFeatures`, all 81 parts: groove count as the app stores it / bodies with a `_turning.glb` | 77/81 / 22 of 22 | |
+| `nvFeatures` on the 22 lathe bodies: same cells and positions / total cell volume within 1% | 11/22 / 17/22 | |
 
 Milling: faces joined by concave edges form pockets; a step of two planes
 is a shoulder when the tool reaches both faces and neither has another
@@ -140,11 +142,26 @@ same rule to our DFM values. Same warnings on 72 of 81 parts: 2205 on 9/9,
 Impossible corners (2201), inaccessible faces (2202) and edges (2203), on 4
 parts, are not produced.
 
-Written but empty: `nvFeatures` (on turned bodies, as the SDK does; its
-segments/steps/bores/grooves are not built) and `unrecognized` (the SDK's rule
-for it is internal; empty matches it on 74 of 81 reference parts).
+Turning profile (`nvFeatures` and `_turning.glb`, on turned bodies): the
+body is cut by a half-plane through the axis; the cut that crosses no milled
+face is used, else the one with the most material. Where milled faces only
+detour from one line (a hole across the axis, a hole in a wall) the line is
+continued past them, and a cavity on the axis that reaches neither end is
+filled (as the SDK leaves both out). The removed material (stock cylinder
+minus the section) is split by lines of constant radius from the section's
+corners into cells: steps (touching an end), bores (touching the axis) and
+grooves. Segments are typed by their face (plane, cylinder, cone, torus).
+The GLB draws the section and its cells in the real section plane. The
+image cuts a tessellated model, so its radii and lengths are off by up to
+1% on some parts (for example 8.438 for an 8.5 mm radius), it fits arcs to
+straight cones and it splits some cells; our values are the exact ones.
+Segment numbering differs from the image's. The misses: the three small
+bodies of 1275 (axis direction and grooves on 2-3 mm milled pins), 433
+(dense part), 334 (the image reports no outer steps).
+
+Written but empty: `unrecognized` (the SDK's rule for it is internal; empty
+matches it on 74 of 81 reference parts).
 
 Todo: `dfm` edge accessibility; warnings 2201-2203;
-lathe `shafts`; `nvFeatures` contents and `_turning.glb` (the SDK's turning
-profile for lathe bodies); bore `threads`; `maximumTurnedState` volume/contour;
+lathe `shafts`; bore `threads`; `maximumTurnedState` volume/contour;
 `milledFaces3Axes`.

@@ -1,4 +1,6 @@
 """Lathe detection on turned solids built in code."""
+import math
+
 import pytest
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
@@ -21,7 +23,7 @@ def stepped_shaft_with_bore():
 
 
 def body(shape):
-    return inspect_body(extract_solids(shape)[0])
+    return inspect_body(extract_solids(shape)[0])[1]
 
 
 def test_pure_turned_part():
@@ -37,9 +39,40 @@ def test_pure_turned_part():
     assert bore["maximumState"]["length"] == pytest.approx(15, abs=1e-3)
     assert bore["bottom"]["bottomAngle"] == 180
     assert f["holes"] == []  # the axial bore is not a milled hole
-    # Turned bodies carry the SDK's nvFeatures block (not built yet: empty).
-    assert f["nvFeatures"] == {"segments": [], "nvSteps": [], "nvBores": [], "nvGrooves": []}
     assert res["unrecognized"] == []
+
+
+def cells(nv):
+    return sorted((kind, c["basicPosition"], round(c["volume"], 2))
+                  for kind in ("nvSteps", "nvGrooves", "nvBores") for c in nv[kind])
+
+
+def test_turning_profile():
+    f = body(stepped_shaft_with_bore())["features"]
+    # The front is the end whose end face reaches the smaller radius (x = 50).
+    assert f["mainTurningAxis"] == pytest.approx([1, 0, 0])
+    nv = f["nvFeatures"]
+    assert [s["surfaceLineType"] for s in nv["segments"]] == [
+        "straightVertical", "straightHorizontal", "straightVertical", "straightHorizontal",
+        "straightVertical", "straightHorizontal", "straightVertical", "straightHorizontal"]
+    (axis,) = [s for s in nv["segments"] if s["R1"] == s["R2"] == 0]
+    assert "faceId" not in axis and axis["L2"] - axis["L1"] == pytest.approx(35)
+    assert all("faceId" in s for s in nv["segments"] if s is not axis)
+    assert cells(nv) == [
+        ("nvBores", ["back", "inner"], round(math.pi * 3 ** 2 * 15, 2)),
+        ("nvSteps", ["front", "lateral"], round(math.pi * (10 ** 2 - 6 ** 2) * 20, 2))]
+
+
+def test_turning_groove_and_cross_hole():
+    shaft = BRepAlgoAPI_Cut(cyl(0, 10, 50), BRepAlgoAPI_Cut(cyl(20, 11, 5), cyl(19, 8, 7)).Shape()).Shape()
+    # A hole across the axis is milled: the profile goes straight past it.
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(40, -11, 0), gp_Dir(0, 1, 0)), 2, 22).Shape()
+    f = body(BRepAlgoAPI_Cut(shaft, hole).Shape())["features"]
+    (groove,) = f["nvFeatures"]["nvGrooves"]
+    assert groove["basicPosition"] == ["lateral"]
+    assert groove["volume"] == pytest.approx(math.pi * (10 ** 2 - 8 ** 2) * 5)
+    assert (groove["minDiameter"], groove["maxDiameter"]) == pytest.approx((16, 20))
+    assert f["nvFeatures"]["nvSteps"] == f["nvFeatures"]["nvBores"] == []
 
 
 def test_turned_part_with_milled_flat():

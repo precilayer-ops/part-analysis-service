@@ -3,14 +3,14 @@ import json
 import struct
 
 import numpy as np
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 from PIL import Image
 
 from featrec.__main__ import main
-from featrec.export import COLORS, GRAY
+from featrec.export import CELL_COLORS, COLORS, GRAY
 
 
 def read_glb(path):
@@ -47,7 +47,25 @@ def test_command_line_writes_all_files(tmp_path):
     assert GRAY not in colors
 
     assert read_glb(tmp_path / f"{stem}_dfm.glb")["meshes"] == []
+    assert not (tmp_path / f"{stem}_turning.glb").exists()  # not a turned part
 
     image = np.array(Image.open(tmp_path / "part.png").convert("L"))
     assert image.shape == (600, 600)
     assert image[0, 0] == 255 and image[300, 300] < 255  # white background, part centred
+
+
+def test_turning_glb(tmp_path):
+    shaft = BRepAlgoAPI_Fuse(
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 10, 30).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 30), gp_Dir(0, 0, 1)), 6, 20).Shape()).Shape()
+    writer = STEPControl_Writer()
+    writer.Transfer(shaft, STEPControl_AsIs)
+    writer.Write(str(tmp_path / "shaft.stp"))
+    out = tmp_path / "shaft.json"
+    assert main([str(tmp_path / "shaft.stp"), str(out), "-gltf"]) == 0
+    doc = json.load(open(out))
+    turning = read_glb(tmp_path / f"shaft_{doc['parts'][0]['id'].replace(':', '-')}_1_turning.glb")
+    assert turning["nodes"][0] == {"children": [1, 2], "name": "cells"}
+    assert [m["name"] for m in turning["meshes"]] == ["profile", "nvStep"]
+    assert [m["pbrMetallicRoughness"]["baseColorFactor"] for m in turning["materials"]] == [
+        list(CELL_COLORS["profile"]) + [1.0], list(CELL_COLORS["nvStep"]) + [1.0]]

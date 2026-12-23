@@ -10,9 +10,10 @@ SDK_VERSION = "0.1.0"
 
 
 def inspect_body(solid):
+    """(turning profile or None, body document) for a solid."""
     started = time.time()
     aag = AAG(solid)
-    body_type, lathe_features, turned = lathe.analyze(aag)
+    body_type, lathe_features, turned, profile = lathe.analyze(aag)
     hole_list, used = holes.recognize(aag, turned)
     used |= turned
     chamfers, chamfer_faces = blends.recognize_chamfers(aag, used)
@@ -20,7 +21,7 @@ def inspect_body(solid):
         aag, summary.bounding_box(solid), used, chamfer_faces)
     # Corner blends inside pockets belong to the pocket, not to a fillet chain.
     fillets, _ = blends.recognize_fillets(aag, used | pocket_faces)
-    return {
+    return profile, {
         "processingTime": round(time.time() - started, 3),
         "type": body_type,
         "summary": summary.compute(solid, aag),
@@ -56,7 +57,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
     for part in loader.read_step(path):
         bodies = []
         for index, solid in enumerate(part["solids"], start=1):
-            body = inspect_body(solid)
+            profile, body = inspect_body(solid)
             bodies.append(body)
             meshes = export.face_meshes(solid)
             if raycast.available:  # the compiled ray caster (see featrec/raycast.c)
@@ -68,6 +69,8 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
                 if gltf:
                     export.write_glb(f"{stem}.glb", meshes, "SOLID")
                     export.write_empty_glb(f"{stem}_dfm.glb", "DFM Analysis")
+                    if profile is not None:
+                        export.write_cells_glb(f"{stem}_turning.glb", profile.meshes())
                 if gltf_colors:
                     export.write_glb(f"{stem}_colored.glb", meshes, "Featured solid",
                                      export.face_colors(body["features"]))
