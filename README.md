@@ -29,7 +29,7 @@ Next to `output.json` they write, named as the SDK names them:
 | Option | File |
 |---|---|
 | `-image` | `output.png`: 600x600 isometric gray snapshot |
-| `-gltf` | `output_<part id>_<body>.glb` (one primitive per face) and `..._dfm.glb` (empty: DFM does not run) |
+| `-gltf` | `output_<part id>_<body>.glb` (one primitive per face) and `..._dfm.glb` (thickness and clearance issues in red) |
 | `-gltfWithColors` | `output_<part id>_<body>_colored.glb`, faces colored by feature |
 
 ## Service (replaces `8xp_ndcs_quaoar_app`)
@@ -142,20 +142,28 @@ have the same vertex count (median ratio 1.00); 90% of faces get the same
 color in the colored GLB (the rest follow feature differences).
 
 DFM (`dfm.thicknessAnalysis` / `clearanceAnalysis`): the body's GLB mesh is
-sampled about every 1/100 of its bounding-box diagonal; from each sample a
-ray goes inward (thickness) and outward (clearance). On the 81 reference
-parts, within 2% or 0.05 mm of the image: max thickness 78, min thickness
-58, thickness area below 0.5 mm 64, min clearance 76, max clearance 64,
-clearance area below 1 mm 77. The image meshes with its own (licensed)
-faceter, so values on thin or tightly curved spots differ. It adds about
-0.07 s per part (median; 3 s on the largest). The accessibility keys are not
-written (the app reads them as 0, as the image reports on these parts).
+cut into pieces about 1/100 of its bounding-box diagonal across, with one
+sample in each; from each sample a ray goes inward (thickness) and outward
+(clearance). On the 121 reference parts, within 2% or 0.05 mm of the image:
+max thickness 114, min thickness 87, thickness area below 0.5 mm 98, min
+clearance 116, max clearance 100, clearance area below 1 mm 117. The image
+meshes with its own (licensed) faceter, so values on thin or tightly curved
+spots differ. It adds about 0.07 s per part (median; 3 s on the largest).
+The pieces below 0.5 mm thickness or 1 mm clearance are the `_dfm.glb`'s
+"Thickness issues" and "Clearance issues", drawn red, as the image draws
+them (same nodes; the area drawn is the area reported). The image also draws
+edge, vertex and face accessibility issues (on 4 of 121 parts); those are
+not drawn. The accessibility keys are not written (the app reads them as 0,
+as the image reports on these parts).
 
 `semanticCodes.warnings`: the image warns of a thickness issue (2204) when
 some area is thinner than 0.5 mm and of a clearance issue (2205) when some is
 closer than 1 mm (exact on its own DFM values for all 81 parts); we apply the
-same rule to our DFM values. Same warnings on 72 of 81 parts: 2205 on 9/9,
-2204 on 16/20 (the misses are thin areas under 1 mm² that sampling misses).
+same rule to our DFM values. Same warnings on 117 of 121 parts. Misses:
+1045 and 1046 (we find 16 mm² at 0.12 mm where the image's minimum is
+1.03 mm), 1130 (a wall at the 0.5 mm limit itself: the image warns, we
+measure 0.513 mm) and 513 (thin and tight areas under 0.1 mm² that our
+sampling misses).
 Impossible corners (2201), inaccessible faces (2202) and edges (2203), on 4
 parts, are not produced.
 
