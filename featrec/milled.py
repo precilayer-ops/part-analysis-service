@@ -29,7 +29,8 @@ def recognize(aag, meshes, box, features, hole_faces):
         for config in pocket["configurations"]:
             listed = {w for b in config["bottomFaces"] for w in b["walls"]}
             for w in config["walls"]:
-                walls.setdefault(w["faceId"], (gp_Vec(*config["axis"]), w, w["faceId"] in listed))
+                axis = gp_Vec(*config["axis"]) if config["axis"] is not None else None
+                walls.setdefault(w["faceId"], (axis, w, w["faceId"] in listed))
             floors |= {b["faceId"] for b in config["bottomFaces"]}
     for shoulder in features["shoulders"]:
         floors |= {f["faceId"] for side in ("primary", "secondary") for f in shoulder[side]["faces"]}
@@ -71,8 +72,8 @@ def _face(aag, mesh, box, rays, fid, wall, floor):
         axes.append({"type": "endMilling", "millingAxis": json_dir(a), "isMachinable": ok, "isAccessible": ok})
     for a in sides:
         ok = a in open_sides
-        if wall is not None:  # a pocket wall: milled along its pocket's axis
-            machinable = ok and a.IsParallel(wall[0], 1e-6) and a.Dot(wall[0]) > 0
+        if wall is not None:  # a pocket wall: milled along its pocket's axis (if it has one)
+            machinable = ok and wall[0] is not None and a.IsParallel(wall[0], 1e-6) and a.Dot(wall[0]) > 0
         else:  # (floors and shoulder faces are end milled)
             machinable = ok and not floor
         axes.append({"type": "sideMilling", "millingAxis": json_dir(a), "isMachinable": machinable,

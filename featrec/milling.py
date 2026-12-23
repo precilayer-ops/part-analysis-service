@@ -441,7 +441,9 @@ def _wall(aag, rays, fid, axis=None):
     """A face milled with the side of the tool (a pocket wall along axis,
     or an outer cylinder): its length round the tool, its height, its
     curvature where it is curved inwards, how far away the face it looks at
-    is, and the axes along the face a tool can come along."""
+    is, and the axes along the face a tool can come along. With no axis (a
+    pocket with no plane or cylinder to take one from) a face that is not
+    a cylinder has no height or length."""
     face = aag.face(fid)
     surf = BRepAdaptor_Surface(face)
     area = geom.face_area(face)
@@ -455,10 +457,10 @@ def _wall(aag, rays, fid, axis=None):
         along = gp_Vec(cyl.Axis().Direction())
         axes = [along, along.Reversed()]
     else:
-        lo, hi = _extent(aag, fid, axis)
+        lo, hi = _extent(aag, fid, axis) if axis is not None else (0.0, 0.0)
         height = hi - lo
         if aag.kinds[fid] == geom.PLANE:
-            across = axis.Crossed(face_normal(aag, fid))
+            across = axis.Crossed(face_normal(aag, fid)) if axis is not None else gp_Vec()
             a_lo, a_hi = _extent(aag, fid, across.Normalized()) if across.Magnitude() > ANG_TOL else (0.0, 0.0)
             length = a_hi - a_lo
             pos = surf.Plane().Position()

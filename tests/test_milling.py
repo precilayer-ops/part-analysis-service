@@ -11,6 +11,8 @@ from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
+from featrec import export, milled, milling, summary
+from featrec.aag import AAG
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
 
@@ -139,3 +141,18 @@ def test_milled_faces_three_axes():
     wall = faces[bottom["walls"][0]]
     assert wall["localDepth"] == pytest.approx(6)
     assert round(wall["clearance"], 6) in (20, 30)  # the opposite wall
+
+
+def test_configuration_without_an_axis():
+    # A pocket with no plane or cylinder has no tool axis (seen on a 24,000
+    # face part): its walls get no height or length rather than failing.
+    solid = extract_solids(box(0, 0, 0, 60, 40, 10))[0]
+    aag = AAG(solid)
+    config = milling._configuration(aag, milling.Rays(aag), set(aag.ids()), None, False)
+    assert config["axis"] is None and config["bottomFaces"] == [] and config["depth"] == 0
+    assert [(w["maxHeight"], w["contourLength"]) for w in config["walls"]] == [(0, 0)] * 6
+    # Its walls are milled along no side axis.
+    found = {"prismaticMilling": [{"faceIds": sorted(aag.ids()), "configurations": [config]}], "shoulders": []}
+    faces = milled.recognize(aag, export.face_meshes(solid), summary.bounding_box(solid), found, set())
+    assert len(faces) == 6 and not any(a["isMachinable"] for f in faces for a in f["millingAxes"]
+                                       if a["type"] == "sideMilling")
