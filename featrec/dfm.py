@@ -1,4 +1,5 @@
-"""DFM thickness and clearance, as the SDK reports them in body["dfm"].
+"""DFM checks, as the SDK reports them in body["dfm"]: accessibility (from
+the face graph) and thickness and clearance (from the mesh).
 
 The body's mesh (the one written to the GLB files) is sampled about every
 SAMPLE_FRACTION of its bounding-box diagonal (the SDK meshes elements of
@@ -7,14 +8,22 @@ every sample a ray goes inward (thickness: distance to the other side of the
 material) and outward (clearance: distance to the next
 wall of the part); min and max are taken over the samples that hit, and
 "area" is the area of the samples below the reference value."""
-import numpy as np
+import math
 
-from . import raycast
+import numpy as np
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+from OCP.TopExp import TopExp
+from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+
+from . import geom, raycast
+from .aag import CONCAVE
 
 REF_THICKNESS = 0.5  # mm, the app's -tx
 REF_CLEARANCE = 1.0  # mm, the app's -cx
 SAMPLE_FRACTION = 1e-2  # sample spacing, as a fraction of the diagonal
 RAY_EPS = 1e-7  # hits closer than this fraction of the diagonal are the start face
+MIN_EDGE = 1e-3  # mm: a concave edge shorter than this cannot be cut
+SQUARE = math.pi / 2 + math.radians(0.5)  # concave angle beyond square: an undercut
 R2_A, R2_B = 0.7548776662466927, 0.5698402909980532  # R2 low-discrepancy sequence
 
 
@@ -87,3 +96,44 @@ def warnings(result):
     if result["clearanceAnalysis"]["area"] > 0:
         out.append({"code": 2205, "label": "cncCode_PartBody_Warn_ClearanceIssue"})
     return out
+
+
+
+def accessibility(aag):
+    """(the accessibility part of body["dfm"], its warnings). An edge is
+    inaccessible when it is concave and either its faces close in past
+    square (an undercut no end mill reaches) or it is shorter than MIN_EDGE;
+    a corner is impossible when every edge at it is concave (walls meeting
+    sharp, which a round tool cannot cut). Faces are never inaccessible here,
+    as on all the SDK's outputs seen. Ids are the SDK's (1-based map order)."""
+    concave = {e: l.angle for f in aag.ids() for nb, l in aag.neighbors(f).items()
+               if l.kind == CONCAVE for e in l.edges}
+    edges = sorted(e for e, angle in concave.items()
+                   if angle > SQUARE or geom.edge_length(aag.edge(e)) < MIN_EDGE)
+    vertices = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(aag.solid, TopAbs_VERTEX, vertices)
+    vertex_edges = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(aag.solid, TopAbs_VERTEX, TopAbs_EDGE, vertex_edges)
+    vertex_faces = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(aag.solid, TopAbs_VERTEX, TopAbs_FACE, vertex_faces)
+    corners, faces = [], set()
+    for i in range(1, vertices.Extent() + 1):
+        v = vertices.FindKey(i)
+        at = {aag.edge_map.FindIndex(e) for e in vertex_edges.FindFromKey(v)}
+        if len(at) >= 3 and at <= concave.keys():
+            corners.append(i)
+            faces |= {aag.face_map.FindIndex(f) for f in vertex_faces.FindFromKey(v)}
+    result = {
+        "faceAccessibility": {"inaccessibleArea": 0, "numInaccessibleFaces": 0},
+        "edgeAccessibility": {"inaccessibleLength": sum(geom.edge_length(aag.edge(e)) for e in edges),
+                              "numInaccessibleEdges": len(edges)},
+        "vertexAccessibility": {"numInaccessibleVertices": len(corners)},
+    }
+    warnings = []
+    if corners:
+        warnings.append({"code": 2201, "label": "cncCode_PartBody_Warn_ImpossibleCorner",
+                         "faceIds": sorted(faces), "vertexIds": corners})
+    if edges:
+        warnings.append({"code": 2203, "label": "cncCode_PartBody_Warn_InaccessibleEdges", "edgeIds": edges})
+    return result, warnings
+

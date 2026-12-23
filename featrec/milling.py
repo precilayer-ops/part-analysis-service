@@ -11,6 +11,7 @@ Faces are split into:
   the stock, top faces of bosses, outer chamfers);
 - side milling: the remaining outside (convex) cylinders.
 """
+import math
 from collections import OrderedDict
 
 import numpy as np
@@ -33,6 +34,7 @@ REACH_GRID = 3  # sample points per face side for the reachability test
 REACH_START = 1e-3  # mm: rays start this far off the face
 RAY_BOX_GAP = 1e-3  # mm: face boxes are enlarged by this before the ray test
 RAY_CACHE = 2000  # face intersectors kept between rays
+FULL_TURN = 2 * math.pi - math.radians(2.0)
 
 
 class _Rays:
@@ -365,3 +367,19 @@ def recognize(aag, box, exclude, chamfer_faces):
         "endMilling": end_milling,
         "shoulders": shoulders,
     }, owned
+
+
+def recognize_shafts(aag):
+    """Shafts of a milled body: its outer cylinders that go all the way round
+    (bosses, the rim of a disk), one per face, as the SDK lists them."""
+    out = []
+    for fid in aag.ids():
+        face = aag.face(fid)
+        if aag.kinds[fid] != geom.CYLINDER or geom.is_internal(face) or geom.u_span(face) < FULL_TURN:
+            continue
+        surf = BRepAdaptor_Surface(face)
+        axis = surf.Cylinder().Axis().Direction()
+        out.append({"faceIds": [fid], "diameter": 2 * surf.Cylinder().Radius(),
+                    "length": surf.LastVParameter() - surf.FirstVParameter(),
+                    "axis": [axis.X(), axis.Y(), axis.Z()]})
+    return out

@@ -21,14 +21,17 @@ def inspect_body(solid):
         aag, summary.bounding_box(solid), used, chamfer_faces)
     # Corner blends inside pockets belong to the pocket, not to a fillet chain.
     fillets, _ = blends.recognize_fillets(aag, used | pocket_faces)
+    if body_type == "CNC_MILLING":
+        milling_features["shafts"] = milling.recognize_shafts(aag)
+    access, warnings = dfm.accessibility(aag)
     return profile, {
         "processingTime": round(time.time() - started, 3),
         "type": body_type,
+        "semanticCodes": {"warnings": warnings},  # dropped when empty, as the SDK does
         "summary": summary.compute(solid, aag),
         # Not computed: the SDK's rule for this list is internal (it is not
         # "faces in no feature"); it is empty on most of its outputs.
         "unrecognized": [],
-        "semanticCodes": {"warnings": []},
         "features": {
             **lathe_features,
             "holes": hole_list,
@@ -36,6 +39,7 @@ def inspect_body(solid):
             "chamferChains": chamfers,
             **milling_features,
         },
+        "dfm": access,
     }
 
 
@@ -61,8 +65,10 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
             bodies.append(body)
             meshes = export.face_meshes(solid)
             if raycast.available:  # the compiled ray caster (see featrec/raycast.c)
-                body["dfm"] = dfm.analyze(meshes)
+                body["dfm"].update(dfm.analyze(meshes))
                 body["semanticCodes"]["warnings"] += dfm.warnings(body["dfm"])
+            if not body["semanticCodes"]["warnings"]:
+                del body["semanticCodes"]
             if out_stem and (image or gltf or gltf_colors):
                 snapshot.append((meshes, export.edge_lines(solid)))
                 stem = export.body_file_stem(out_stem, part["id"], index)

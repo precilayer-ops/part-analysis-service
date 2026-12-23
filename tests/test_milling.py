@@ -1,8 +1,8 @@
 """Milling faces on blocks built in code."""
 import pytest
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-from OCP.gp import gp_Pnt
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
@@ -48,3 +48,11 @@ def test_through_slot_has_floor_axis():
     (pocket,) = f["prismaticMilling"]
     assert [c["axis"] for c in pocket["configurations"]] == [[0, 0, 1]]
     assert [b["area"] for b in pocket["configurations"][0]["bottomFaces"]] == [pytest.approx(600)]
+
+
+def test_boss_on_a_plate_is_a_shaft():
+    boss = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20, 20, 10), gp_Dir(0, 0, 1)), 6, 15).Shape()
+    (shaft,) = features(BRepAlgoAPI_Fuse(box(0, 0, 0, 60, 40, 10), boss).Shape())["shafts"]
+    assert shaft["diameter"] == pytest.approx(12)
+    assert shaft["length"] == pytest.approx(15)
+    assert shaft["axis"] == pytest.approx([0, 0, 1])
