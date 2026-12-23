@@ -61,6 +61,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
             meshes = export.face_meshes(solid)
             if raycast.available:  # the compiled ray caster (see featrec/raycast.c)
                 body["dfm"] = dfm.analyze(meshes)
+                body["semanticCodes"]["warnings"] += dfm.warnings(body["dfm"])
             if out_stem and (image or gltf or gltf_colors):
                 snapshot.append((meshes, export.edge_lines(solid)))
                 stem = export.body_file_stem(out_stem, part["id"], index)

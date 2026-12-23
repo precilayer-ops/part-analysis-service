@@ -128,11 +128,19 @@ faceter, so values on thin or tightly curved spots differ. It adds about
 0.07 s per part (median; 3 s on the largest). The accessibility keys are not
 written (the app reads them as 0, as the image reports on these parts).
 
+`semanticCodes.warnings`: the image warns of a thickness issue (2204) when
+some area is thinner than 0.5 mm and of a clearance issue (2205) when some is
+closer than 1 mm (exact on its own DFM values for all 81 parts); we apply the
+same rule to our DFM values. Same warnings on 72 of 81 parts: 2205 on 9/9,
+2204 on 16/20 (the misses are thin areas under 1 mm² that sampling misses).
+Impossible corners (2201), inaccessible faces (2202) and edges (2203), on 4
+parts, are not produced.
+
 Written but empty: `nvFeatures` (on turned bodies, as the SDK does; its
 segments/steps/bores/grooves are not built) and `unrecognized` (the SDK's rule
 for it is internal; empty matches it on 74 of 81 reference parts).
 
-Todo: `dfm` edge accessibility; `semanticCodes.warnings`;
+Todo: `dfm` edge accessibility; warnings 2201-2203;
 lathe `shafts`; `nvFeatures` contents and `_turning.glb` (the SDK's turning
 profile for lathe bodies); bore `threads`; `maximumTurnedState` volume/contour;
 `milledFaces3Axes`.

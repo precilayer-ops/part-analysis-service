@@ -92,7 +92,8 @@ The remaining differences from the image, worked on alongside section 1. Each
 is checked on the 81 reference parts and on 40 new random parts, so the rules
 are not just fitted to the first set.
 
-1. `semanticCodes.warnings` (61/81 parts match today).
+1. `semanticCodes.warnings` (61/81 parts matched; now 72/81 with the DFM
+   thickness/clearance rule; left: 2201-2203 on 4 parts, 4 thin-area misses).
 2. Pocket (`prismaticMilling`) areas (56/81) and counts (72/81).
 3. `_turning.glb` for lathe parts (missing on 20 parts).
 4. `nvFeatures` contents, mainly `nvGrooves` (74/81).

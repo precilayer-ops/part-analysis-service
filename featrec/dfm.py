@@ -75,3 +75,15 @@ def analyze(meshes):
         "thicknessAnalysis": _summary(dist[:n], area, REF_THICKNESS, "Thickness"),
         "clearanceAnalysis": _summary(dist[n:], area, REF_CLEARANCE, "Clearance"),
     }
+
+
+def warnings(result):
+    """The image's semantic warnings for a DFM result: a thickness issue when
+    some area is thinner than the reference thickness, a clearance issue when
+    some is closer than the reference clearance (both without face ids)."""
+    out = []
+    if result["thicknessAnalysis"]["area"] > 0:
+        out.append({"code": 2204, "label": "cncCode_PartBody_Warn_ThicknessIssue"})
+    if result["clearanceAnalysis"]["area"] > 0:
+        out.append({"code": 2205, "label": "cncCode_PartBody_Warn_ClearanceIssue"})
+    return out

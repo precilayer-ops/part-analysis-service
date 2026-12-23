@@ -36,3 +36,14 @@ def test_slotted_block():
     assert c["minClearance"] == pytest.approx(8, abs=1e-6)  # wall to wall across the slot
     assert c["maxClearance"] == pytest.approx(8, abs=1e-6)
     assert c["area"] == 0
+    assert dfm.warnings(res) == []
+
+
+def test_thin_wall_and_narrow_gap_warn():
+    """20 mm cube with a 0.6 mm slot leaving a 0.3 mm floor."""
+    block = BRepPrimAPI_MakeBox(20, 20, 20).Shape()
+    slot = BRepPrimAPI_MakeBox(gp_Pnt(10, -1, 0.3), 0.6, 22, 20).Shape()
+    res = dfm.analyze(export.face_meshes(BRepAlgoAPI_Cut(block, slot).Shape()))
+    assert res["thicknessAnalysis"]["minThickness"] == pytest.approx(0.3, abs=1e-6)
+    assert res["clearanceAnalysis"]["minClearance"] == pytest.approx(0.6, abs=1e-6)
+    assert [w["code"] for w in dfm.warnings(res)] == [2204, 2205]
