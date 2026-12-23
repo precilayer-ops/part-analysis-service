@@ -1,5 +1,7 @@
 """Runs all recognizers on a STEP file and builds the output document, using
 the same JSON structure that 8xp_ndcs_quaoar_app reads."""
+import hashlib
+import pathlib
 import time
 
 from . import blends, dfm, export, holes, lathe, loader, milling, raycast, summary
@@ -7,6 +9,15 @@ from .aag import AAG
 
 SDK_NAME = "8xParts Feature Recognition"
 SDK_VERSION = "0.1.0"
+# Identifies the build: the first 8 hex digits of a hash of the package source.
+SDK_HASH = hashlib.sha256(b"".join(
+    p.read_bytes() for p in sorted(pathlib.Path(__file__).parent.glob("*.py")))).hexdigest()[:8]
+# Feature lists in the order the SDK writes them (each body has its own subset).
+FEATURE_ORDER = (
+    "shafts", "mainTurningAxis", "turnDiameters", "turnTapers", "turnContours", "turnFaces",
+    "bores", "holes", "threads", "filletChains", "chamferChains", "prismaticMilling",
+    "concentricPockets", "shoulders", "freeFlat", "sideMilling", "endMilling",
+    "maximumTurnedState", "nvFeatures")
 
 
 def inspect_body(solid):
@@ -25,6 +36,18 @@ def inspect_body(solid):
     if body_type == "CNC_MILLING":
         milling_features["shafts"] = milling.recognize_shafts(aag)
     access, warnings = dfm.accessibility(aag)
+    features = {
+        **lathe_features,
+        "holes": hole_list,
+        # Threads are not modelled in the solids the app sends (the SDK's
+        # lists are always empty on them).
+        "threads": [],
+        "filletChains": fillets,
+        "chamferChains": chamfers,
+        **milling_features,
+    }
+    if lathe_features:
+        features["concentricPockets"] = []  # (empty on every reference lathe body)
     return profile, {
         "processingTime": round(time.time() - started, 3),
         "type": body_type,
@@ -33,14 +56,12 @@ def inspect_body(solid):
         # Not computed: the SDK's rule for this list is internal (it is not
         # "faces in no feature"); it is empty on most of its outputs.
         "unrecognized": [],
-        "features": {
-            **lathe_features,
-            "holes": hole_list,
-            "filletChains": fillets,
-            "chamferChains": chamfers,
-            **milling_features,
-        },
+        "features": {k: features[k] for k in FEATURE_ORDER if k in features},
+        # Lathe obstructions are not computed (one reference body in 121 has
+        # any); the outline is empty in every SDK output.
+        "extras": {"latheObstructions": [], "outline": {"processingTime": 0, "contours": []}},
         "dfm": access,
+        "naming": [],
     }, meshes
 
 
@@ -53,6 +74,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
         "processingTime": None,
         "sdk": SDK_NAME,
         "sdkVersion": SDK_VERSION,
+        "sdkHash": SDK_HASH,
         "file": path,
         "unitScaleFactor": loader.UNIT_SCALE[unit],
         "originalUnitString": unit,

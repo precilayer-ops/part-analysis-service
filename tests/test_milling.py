@@ -1,7 +1,14 @@
 """Milling faces on blocks built in code."""
+import math
+
 import pytest
+from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
 from featrec.loader import extract_solids
@@ -20,6 +27,51 @@ def test_plain_block_is_six_free_flats():
     f = features(box(0, 0, 0, 60, 40, 10))
     assert len(f["freeFlat"]) == 6
     assert f["prismaticMilling"] == [] and f["shoulders"] == []
+
+
+def test_free_flat_contour_and_access():
+    # A 60 x 40 platform top with a 20 x 10 pocket in it; across a slot on
+    # its -x side a wall rises above it and blocks side milling along -x only.
+    base = BRepAlgoAPI_Fuse(box(-10, 0, -5, 70, 40, 5), box(0, 0, 0, 60, 40, 10)).Shape()
+    block = BRepAlgoAPI_Fuse(base, box(-10, 0, 0, 5, 40, 20)).Shape()
+    f = features(BRepAlgoAPI_Cut(block, box(20, 15, 5, 20, 10, 10)).Shape())
+    (top,) = [x for x in f["freeFlat"] if x["normalAxis"] == [0, 0, 1] and x["area"] > 2000]
+    assert top["area"] == pytest.approx(60 * 40 - 20 * 10)
+    assert top["outerContourArea"] == pytest.approx(60 * 40)  # the pocket's opening filled
+    assert top["outerContourLength"] == pytest.approx(200)
+    assert sorted([top["uLength"], top["vLength"]]) == [pytest.approx(40), pytest.approx(60)]
+    assert top["endMillingAccessible"]
+    axes = top["accessibleSideMillingAxes"]
+    assert [-1, 0, 0] not in axes and len(axes) == 3
+
+
+def test_ring_face_is_reached():
+    # The 3 x 3 sample grid falls in the ring's hole: a finer one finds it.
+    tube = BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 20, 10).Shape(),
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -1), gp_Dir(0, 0, 1)), 18, 12).Shape()).Shape()
+    plate = box(-30, -30, -5, 60, 60, 5)
+    f = features(BRepAlgoAPI_Fuse(plate, tube).Shape())
+    (ring,) = [x for x in f["freeFlat"] if x["normalAxis"] == [0, 0, 1] and x["area"] < 300]
+    assert ring["endMillingAccessible"]
+
+
+def test_side_milling_face():
+    # A quarter round on a vertical edge of the block.
+    block = box(0, 0, 0, 60, 40, 10)
+    mk = BRepFilletAPI_MakeFillet(block)
+    exp = TopExp_Explorer(block, TopAbs_EDGE)
+    while exp.More():
+        e = TopoDS.Edge_s(exp.Current())
+        c = BRep_Tool.Curve_s(e, 0, 1)
+        a, b = c.Value(0).Coord(), c.Value(1).Coord()
+        if a[:2] == (60.0, 40.0) and b[:2] == (60.0, 40.0):
+            mk.Add(5, e)
+        exp.Next()
+    (side,) = features(mk.Shape())["sideMilling"]
+    assert side["contourLength"] == pytest.approx(5 * math.pi / 2)
+    assert side["maxHeight"] == pytest.approx(10)
+    assert sorted(side["accessibleSideMillingAxes"]) == [[0, 0, -1], [0, 0, 1]]
 
 
 def test_closed_pocket():

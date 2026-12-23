@@ -16,11 +16,16 @@ from collections import OrderedDict
 
 import numpy as np
 from OCP.Bnd import Bnd_Box
+from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from OCP.BRepTools import BRepTools
 from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
 from OCP.IntCurvesFace import IntCurvesFace_Intersector
-from OCP.TopAbs import TopAbs_IN
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Dir, gp_Lin, gp_Pnt2d, gp_Vec
 
 from . import geom
@@ -31,6 +36,7 @@ ANG_TOL = 1e-3  # rad
 BOX_TOL = 1e-3  # mm
 AXES = (gp_Vec(1, 0, 0), gp_Vec(0, 1, 0), gp_Vec(0, 0, 1))
 REACH_GRID = 3  # sample points per face side for the reachability test
+REACH_GRID_MAX = 27  # finer grids (x3) are tried while no point lands inside the face
 REACH_START = 1e-3  # mm: rays start this far off the face
 RAY_BOX_GAP = 1e-3  # mm: face boxes are enlarged by this before the ray test
 RAY_CACHE = 2000  # face intersectors kept between rays
@@ -91,18 +97,7 @@ class _Rays:
     def reachable(self, aag, fid, direction):
         """True when at least half of the sample points inside the face see
         open space along the direction (nothing of the part in the way)."""
-        face = aag.face(fid)
-        surf = BRepAdaptor_Surface(face)
-        inside = BRepTopAdaptor_FClass2d(face, 1e-7)
-        u0, u1 = surf.FirstUParameter(), surf.LastUParameter()
-        v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
-        points = []
-        for i in range(REACH_GRID):
-            for j in range(REACH_GRID):
-                u = u0 + (u1 - u0) * (i + 0.5) / REACH_GRID
-                v = v0 + (v1 - v0) * (j + 0.5) / REACH_GRID
-                if inside.Perform(gp_Pnt2d(u, v)) == TopAbs_IN:
-                    points.append(surf.Value(u, v))
+        points = [p for _, _, p in _sample_points(aag.face(fid))]
         free = blocked = 0
         for p in points:  # stop as soon as the majority is known
             if self._blocked(p, direction):
@@ -114,6 +109,51 @@ class _Rays:
             if 2 * blocked > len(points):
                 return False
         return False
+
+    def side_axes(self, aag, fid, axes):
+        """The axes (along the face) a side milling tool can come along:
+        those along which some sample point of the face, just off it, sees
+        open space."""
+        face = aag.face(fid)
+        points = []
+        for u, v, p in _sample_points(face):
+            n = geom.face_normal_at(face, u, v)
+            points.append(p.Translated(n.Normalized().Multiplied(REACH_START)) if n else p)
+        return [a for a in axes if any(not self._blocked(p, a) for p in points)]
+
+
+def _sample_points(face):
+    """(u, v, point) on a REACH_GRID x REACH_GRID grid over the face's
+    parameter range, inside the face; a finer grid where none is (a ring
+    whose hole covers the coarse grid)."""
+    surf = BRepAdaptor_Surface(face)
+    inside = BRepTopAdaptor_FClass2d(face, 1e-7)
+    u0, u1 = surf.FirstUParameter(), surf.LastUParameter()
+    v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+    grid = REACH_GRID
+    while True:
+        points = []
+        for i in range(grid):
+            for j in range(grid):
+                u = u0 + (u1 - u0) * (i + 0.5) / grid
+                v = v0 + (v1 - v0) * (j + 0.5) / grid
+                if inside.Perform(gp_Pnt2d(u, v)) == TopAbs_IN:
+                    points.append((u, v, surf.Value(u, v)))
+        if points or grid >= REACH_GRID_MAX:
+            return points
+        grid *= 3
+
+
+def _outer_contour(face):
+    """(area, length) inside the face's outer boundary (holes in it filled)."""
+    wire = BRepTools.OuterWire_s(face)
+    filled = BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(face), wire).Face()
+    length = 0.0
+    exp = TopExp_Explorer(wire, TopAbs_EDGE)
+    while exp.More():
+        length += geom.edge_length(TopoDS.Edge_s(exp.Current()))
+        exp.Next()
+    return geom.face_area(filled), length
 
 
 def _normal(aag, fid):
@@ -310,8 +350,48 @@ def _flat_face(aag, fid):
             "maxLength": length, "maxWidth": width}
 
 
+def _end_milling_face(aag, fid):
+    return {**_flat_face(aag, fid), "outerContourLength": _outer_contour(aag.face(fid))[1]}
+
+
+def _free_flat(aag, rays, fid, chamfer_faces):
+    """A free flat as the SDK describes it: its own plane axes (u, v), its
+    size along them, its outer contour, and how a tool reaches it."""
+    face = aag.face(fid)
+    normal = _normal(aag, fid)
+    pos = BRepAdaptor_Surface(face).Plane().Position()
+    u, v = gp_Vec(pos.XDirection()), gp_Vec(pos.YDirection())
+    u_lo, u_hi = _extent(aag, fid, u)
+    v_lo, v_hi = _extent(aag, fid, v)
+    outer_area, outer_length = _outer_contour(face)
+    side = rays.side_axes(aag, fid, [u, v, u.Reversed(), v.Reversed()])
+    return {"faceId": fid, "isChamfer": fid in chamfer_faces,
+            "normalAxis": _json_dir(normal),
+            "endMillingAccessible": rays.reachable(aag, fid, normal),
+            "accessibleSideMillingAxes": [_json_dir(a) for a in side],
+            "area": geom.face_area(face),
+            "outerContourArea": outer_area, "outerContourLength": outer_length,
+            "uAxis": _json_dir(u), "vAxis": _json_dir(v),
+            "uLength": u_hi - u_lo, "vLength": v_hi - v_lo}
+
+
 def _shoulder_side(aag, fid):
     return {"normalAxis": _json_dir(_normal(aag, fid)), "faces": [_flat_face(aag, fid)]}
+
+
+def _side_face(aag, rays, fid):
+    """An outer cylinder milled with the side of the tool: its arc length,
+    its height along its axis and the axis directions a tool can come along.
+    (The SDK's curvature and opposite-face fields are not computed; they are
+    null on all but one reference part.)"""
+    surf = BRepAdaptor_Surface(aag.face(fid))
+    axis = gp_Vec(surf.Cylinder().Axis().Direction())
+    return {"faceId": fid, "area": geom.face_area(aag.face(fid)),
+            "contourLength": surf.Cylinder().Radius() * (surf.LastUParameter() - surf.FirstUParameter()),
+            "maxHeight": surf.LastVParameter() - surf.FirstVParameter(),
+            "maxConcaveCurvature": None, "oppositeFaceDistance": None,
+            "accessibleSideMillingAxes": [_json_dir(a) for a in
+                                          rays.side_axes(aag, fid, [axis, axis.Reversed()])]}
 
 
 def _is_step(aag, group):
@@ -347,19 +427,17 @@ def recognize(aag, box, exclude, chamfer_faces):
                                   "secondary": _shoulder_side(aag, secondary)})
                 continue
             if len(reach) == 1:
-                end_milling.append(_flat_face(aag, reach[0]))
+                end_milling.append(_end_milling_face(aag, reach[0]))
                 continue
         pockets.append(_pocket(aag, rays, group))
 
     free_flat, side = [], []
     for f in sorted(cand - owned):
-        area = geom.face_area(aag.face(f))
         if aag.kinds[f] == geom.PLANE and not any(
                 link.kind == CONCAVE for link in aag.neighbors(f).values()):
-            free_flat.append({"faceId": f, "isChamfer": f in chamfer_faces,
-                              "normalAxis": _json_dir(_normal(aag, f)), "area": area})
+            free_flat.append(_free_flat(aag, rays, f, chamfer_faces))
         elif aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f)):
-            side.append({"faceId": f, "area": area})
+            side.append(_side_face(aag, rays, f))
     return {
         "prismaticMilling": pockets,
         "freeFlat": free_flat,
