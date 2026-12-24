@@ -79,6 +79,7 @@ services:
       WORKERS: ${NEW_WORKERS:-1}
       HOST_SLOTS: ${NEW_SLOTS:-1}
       SLOTS_DIR: /slots
+      JOB_TIMEOUT: ${NEW_JOB_TIMEOUT:-300}
     volumes: ["slots:/slots"]
     cpus: ${NEW_CPUS:-1}
     mem_limit: ${NEW_MEMORY:-3g}

@@ -112,6 +112,15 @@ are not just fitted to the first set.
 *Check*: a field counts as done when it matches the image on at least 95% of
 parts, or the remaining cases are explained and accepted by you.
 
+### Status of section 2 (2026-12-24)
+
+Every output file and JSON field the image writes is produced; the match
+figures per field, on all 121 reference parts, are in the README ("Status
+vs the `cnc-2025.2` image"), with what is left. Not done: DFM face, edge and
+vertex accessibility (4 of 121 parts have any), warnings 2201-2203, and
+`extras.latheObstructions` (one body). Bore threads need nothing: the
+image's thread lists are empty on all 121 parts.
+
 ## 3. Side by side
 
 1. A harness sends the same files to the old app (with the image) and to the
@@ -125,6 +134,36 @@ parts, or the remaining cases are explained and accepted by you.
 *Check*: no differences beyond the known, accepted ones from section 2; no
 lost or doubled jobs; memory stays within the container limits.
 
+### Status of section 3 (2026-12-24)
+
+Run locally with `tools/sidebyside/` (the old app from `prod-ndcs` with the
+`cnc-2025.2` image, and the service, each with a local S3 and database), in
+a Docker VM of 2 CPUs and 1 GB:
+
+- **Side by side, 120 reference parts, 2 at a time**: 120/120 completed on
+  both. Answers, MongoDB documents and S3 keys have the same shape, keys,
+  order and types; the only differences are the section 2 gaps and float
+  noise. Twice the old app answered `completed` with `result: null` (a race
+  in its status check); the service answered both.
+- **Timing** (upload to result as the frontend sees it): old app 38 s median,
+  179 s max, 2463 s in all (2 SDK containers of 0.25 CPU); service 1.8 s
+  median, 68 s max, 209 s in all (1 worker, 1 CPU).
+- **20 uploads at once** across two containers sharing 2 host slots: 20/20
+  completed in 100 s, each job run once, never more than 2 slots held, peak
+  memory 204 and 252 MiB.
+- **Failures** (`failures.py`, a job running each time): container
+  restarted, container killed, S3 not answering for 15 s, MongoDB not
+  answering for 15 s: each ends with the file completed once and one
+  staging document.
+- **The 75 MB part** (085DAP1326, 24,524 faces): it took the 3 small files
+  sent with it at 12 s median while it held both slots, and ended with a
+  clear failure, run once. It needs about 2.1 GB while OCCT reads it, more
+  than this VM has (the kernel killed the worker after 234 s). Natively it
+  takes 314 s of processing after the fixes it led to (a crash on a pocket
+  with no tool axis; turning sections and ray tests made faster, from
+  more than 45 minutes); on a host with the memory, give it a `JOB_TIMEOUT`
+  above that.
+
 ## 4. Build and deploy
 
 1. GitHub Action: run the tests, build the image, push it to the registry
@@ -136,6 +175,18 @@ lost or doubled jobs; memory stays within the container limits.
    the registry.
 
 *Check*: deploying and rolling back a dev deployment works end to end.
+
+### Status of section 4 (2026-12-24)
+
+Written: `.github/workflows/ci.yml` (tests, image to GHCR tagged
+`<version>-<commit>`, deploy of the 8 branches), `deploy/deploy.sh`,
+`deploy/setup-host.sh`, `docs/DEPLOY.md`. `deploy.sh` was run locally
+against Docker with test images: a port held by another program is refused
+with nothing started; a first deploy comes up healthy; a new version keeps
+the old container stopped as `-prev`; a version that never answers
+`/health` is removed and the previous one is back and healthy; `rollback`
+puts the previous version back. Still to do with you: the repo, its secrets
+and the one-time host setup.
 
 ## 5. Switch over
 

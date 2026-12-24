@@ -78,7 +78,9 @@ their answers, records and files (see its `compose.yml`).
 A worker loads OCCT once (~3 s) and then costs only each file's processing
 time. Memory: about 300 MB for typical parts (median upload 32 KB; 99% are
 under 1.3 MB); very large files need about 30x their size while OCCT reads
-them (the 75 MB part 085DAP1326 peaks at 2.1 GB), hence the slots.
+them (the 75 MB part 085DAP1326 peaks at 2.1 GB), hence the slots. That
+part also takes about 5 minutes (24,524 faces), above the default
+`JOB_TIMEOUT`: raise it where such files are expected.
 
 Measured on 40 random parts (median 34 KB), 2 CPUs: 0.34 s median of
 processing per file (p90 1.1 s); the licensed image logs 8.3 s median plus
