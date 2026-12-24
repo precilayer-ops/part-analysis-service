@@ -41,6 +41,7 @@ from OCP.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 from . import geom
 
 TOL = 1e-6  # mm: points closer than this are the same
+ON_FACE = 1e-6  # mm: a point this close to a face lies on it
 FULL_TURN = 2 * math.pi - 1e-3
 SMOOTH = 1.0  # degrees: a join turning less than this is not a corner
 FLAT = 1e-9  # a segment whose R changes less than this (relative) is horizontal
@@ -457,7 +458,11 @@ def _section(solid, loc, direction, angle, turned):
         return None
     faces = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(local, TopAbs_FACE, faces)
-    origin = [(e, i) for i in range(1, faces.Extent() + 1)
+    boxes = _boxes(faces)
+    # Only faces the plane crosses have section edges (asking every face
+    # of a large part costs a minute a section).
+    plane = gp_Pln()
+    origin = [(e, i) for i in range(1, faces.Extent() + 1) if not boxes[i].IsOut(plane)
               for e in common.Generated(faces.FindKey(i))]
     best, best_area, pieces = None, 0.0, 0
     exp = TopExp_Explorer(common.Shape(), TopAbs_FACE)
@@ -477,8 +482,7 @@ def _section(solid, loc, direction, angle, turned):
         edge = wire.Current()
         face_id = next((i for e, i in origin if e.IsSame(edge)), None)
         if face_id is None:  # e.g. along a seam: no history, so by position
-            face_id = _face_on(BRepBuilderAPI_MakeVertex(geom.edge_mid(edge)[0]).Vertex(),
-                               faces, turned)
+            face_id = _face_on(geom.edge_mid(edge)[0], faces, boxes, turned)
         seg = _edge_seg(edge, face_id)
         bad += _foreign(seg, turned)
         if seg.length() > TOL:
@@ -562,11 +566,27 @@ def _seg_face(segs):
     return BRepBuilderAPI_MakeFace(wire.Wire(), True).Face()
 
 
-def _face_on(vertex, faces, ids):
-    """The face (of ids) the vertex lies on, or None."""
+def _boxes(faces):
+    """{face index: bounding box, widened by ON_FACE} of a face map."""
+    out = {}
+    for i in range(1, faces.Extent() + 1):
+        box = Bnd_Box()
+        BRepBndLib.Add_s(faces.FindKey(i), box, False)
+        box.Enlarge(ON_FACE)
+        out[i] = box
+    return out
+
+
+def _face_on(point, faces, boxes, ids):
+    """The face (of ids) the point lies on, or None. Only faces whose box
+    holds the point are measured."""
+    vertex = None
     for i in ids:
+        if boxes[i].IsOut(point):
+            continue
+        vertex = vertex or BRepBuilderAPI_MakeVertex(point).Vertex()
         dist = BRepExtrema_DistShapeShape(vertex, faces.FindKey(i))
-        if dist.IsDone() and dist.Value() < 1e-6:
+        if dist.IsDone() and dist.Value() < ON_FACE:
             return i
     return None
 
