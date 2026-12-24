@@ -65,7 +65,8 @@ class Rays:
             x0, y0, z0, x1, y1, z1 = box.Get()
             lo.append((x0, y0, z0))
             hi.append((x1, y1, z1))
-        self.lo, self.hi = np.array(lo), np.array(hi)
+        # (one row per axis: the slab test runs an axis at a time)
+        self.lo, self.hi = np.array(lo).T.copy(), np.array(hi).T.copy()
         self.cache = OrderedDict()
 
     def _intersector(self, fid):
@@ -79,25 +80,29 @@ class Rays:
 
     def _crossed(self, p, direction):
         """(line, ids of the faces whose box the ray from p crosses, nearest
-        box first)."""
+        box first, and the distance along the ray to each box)."""
         o = np.array([p.X(), p.Y(), p.Z()])
         d = np.array([direction.X(), direction.Y(), direction.Z()])
         d = d / np.linalg.norm(d)
-        # Slab test of the ray against every face box (axes where the ray
+        # Slab test of the ray against every face box (an axis where the ray
         # does not move: inside the slab = no limit, outside = missed).
-        moving = np.abs(d) > 1e-12
-        safe = np.where(moving, d, 1.0)
-        t1, t2 = (self.lo - o) / safe, (self.hi - o) / safe
-        inside = (self.lo <= o) & (o <= self.hi)
-        near = np.where(moving, np.minimum(t1, t2), np.where(inside, -np.inf, np.inf))
-        far = np.where(moving, np.maximum(t1, t2), np.where(inside, np.inf, -np.inf))
-        t_near, t_far = near.max(axis=1), far.min(axis=1)
+        n = self.lo.shape[1]
+        t_near, t_far = np.full(n, -np.inf), np.full(n, np.inf)
+        for k in range(3):
+            if abs(d[k]) > 1e-12:
+                t1, t2 = (self.lo[k] - o[k]) / d[k], (self.hi[k] - o[k]) / d[k]
+                np.maximum(t_near, np.minimum(t1, t2), out=t_near)
+                np.minimum(t_far, np.maximum(t1, t2), out=t_far)
+            else:
+                out = (self.lo[k] > o[k]) | (o[k] > self.hi[k])
+                t_near[out], t_far[out] = np.inf, -np.inf
         hit = np.nonzero(t_far >= np.maximum(t_near, REACH_START))[0]
-        return gp_Lin(p, gp_Dir(*d)), [int(i) + 1 for i in hit[np.argsort(t_near[hit])]]
+        hit = hit[np.argsort(t_near[hit])]
+        return gp_Lin(p, gp_Dir(*d)), [int(i) + 1 for i in hit], t_near[hit]
 
     def _blocked(self, p, direction):
         """True when the ray from p along the direction meets the part."""
-        line, fids = self._crossed(p, direction)
+        line, fids, _ = self._crossed(p, direction)
         for fid in fids:
             isect = self._intersector(fid)
             isect.Perform(line, REACH_START, 1e9)
@@ -108,9 +113,11 @@ class Rays:
     def distance(self, p, direction):
         """How far the ray from p along the direction goes before it meets
         the part (None: it never does)."""
-        line, fids = self._crossed(p, direction)
+        line, fids, enter = self._crossed(p, direction)
         best = None
-        for fid in fids:
+        for fid, t in zip(fids, enter):
+            if best is not None and t > best:  # (no face is met before its box)
+                break
             isect = self._intersector(fid)
             isect.Perform(line, REACH_START, 1e9)
             for k in range(1, isect.NbPnt() + 1):
