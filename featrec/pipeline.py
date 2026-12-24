@@ -98,11 +98,13 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
             if not body["semanticCodes"]["warnings"]:
                 del body["semanticCodes"]
             if out_stem and (image or gltf or gltf_colors):
-                snapshot.append((meshes, export.edge_lines(solid)))
+                lines = export.edge_lines(solid)
+                snapshot.append((meshes, lines))
                 stem = export.body_file_stem(out_stem, part["id"], index)
                 if gltf:
                     export.write_glb(f"{stem}.glb", meshes, "SOLID")
-                    export.write_groups_glb(f"{stem}_dfm.glb", "DFM Analysis", issues, export.DFM_COLORS)
+                    access = export.accessibility_groups(solid, lines, body.get("semanticCodes", {}).get("warnings", []))
+                    export.write_groups_glb(f"{stem}_dfm.glb", "DFM Analysis", access + issues, export.DFM_COLORS)
                     if profile is not None:
                         export.write_groups_glb(f"{stem}_turning.glb", "cells", profile.meshes(), export.CELL_COLORS)
                 if gltf_colors:

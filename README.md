@@ -172,10 +172,19 @@ meshes with its own (licensed) faceter, so values on thin or tightly curved
 spots differ. It adds about 0.07 s per part (median; 3 s on the largest).
 The pieces below 0.5 mm thickness or 1 mm clearance are the `_dfm.glb`'s
 "Thickness issues" and "Clearance issues", drawn red, as the image draws
-them (same nodes; the area drawn is the area reported). The image also draws
-edge, vertex and face accessibility issues (on 4 of 121 parts); those are
-not drawn. The accessibility keys are not written (the app reads them as 0,
-as the image reports on these parts).
+them (same nodes; the area drawn is the area reported).
+
+Accessibility (`dfm` face, edge and vertex keys, warnings 2201 and 2203, and
+the `_dfm.glb`'s "Edge issues" lines and "Vertex issues" points): a concave
+edge is inaccessible when its faces close in past square (an undercut) or
+it is shorter than 0.001 mm (counted once for each of its two faces, as the
+image counts it); a corner is impossible when every edge at it is concave.
+Same values, ids and warnings as the image on all 123 reference bodies but
+one, and the same issue meshes (exact points on 1110 and 1170; on 1156 the
+image splits slightly curved edges into 2 segments where our mesh has 1).
+Not produced: inaccessible faces (2202 and "Face issues"), on one body of
+1275, an invalid solid, where the image's area (43 mm²) is not that of the
+faces it draws (110 mm²): one case gives no rule to check.
 
 `semanticCodes.warnings`: the image warns of a thickness issue (2204) when
 some area is thinner than 0.5 mm and of a clearance issue (2205) when some is
@@ -185,8 +194,8 @@ same rule to our DFM values. Same warnings on 117 of 121 parts. Misses:
 1.03 mm), 1130 (a wall at the 0.5 mm limit itself: the image warns, we
 measure 0.513 mm) and 513 (thin and tight areas under 0.1 mm² that our
 sampling misses).
-Impossible corners (2201), inaccessible faces (2202) and edges (2203), on 4
-parts, are not produced.
+Impossible corners (2201) and inaccessible edges (2203): see Accessibility
+above.
 
 Turning profile (`nvFeatures` and `_turning.glb`, on turned bodies): the
 body is cut by a half-plane through the axis; the cut that crosses no milled
@@ -208,6 +217,5 @@ bodies of 1275 (axis direction and grooves on 2-3 mm milled pins), 433
 Written but empty: `unrecognized` (the SDK's rule for it is internal; empty
 matches it on 74 of 81 reference parts).
 
-Todo: `dfm` face, edge and vertex accessibility (JSON keys and the DFM
-GLB's issue meshes, on 4 of 121 reference parts); warnings 2201-2203;
-`extras.latheObstructions` contents (one reference body).
+Todo: inaccessible faces (2202; one reference body); `extras.latheObstructions`
+contents (one reference body).

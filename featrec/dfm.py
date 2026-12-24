@@ -146,8 +146,8 @@ def accessibility(aag):
     as on all the SDK's outputs seen. Ids are the SDK's (1-based map order)."""
     concave = {e: l.angle for f in aag.ids() for nb, l in aag.neighbors(f).items()
                if l.kind == CONCAVE for e in l.edges}
-    edges = sorted(e for e, angle in concave.items()
-                   if angle > SQUARE or geom.edge_length(aag.edge(e)) < MIN_EDGE)
+    short = {e for e in concave if geom.edge_length(aag.edge(e)) < MIN_EDGE}
+    edges = sorted(e for e, angle in concave.items() if angle > SQUARE or e in short)
     vertices = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(aag.solid, TopAbs_VERTEX, vertices)
     vertex_edges = TopTools_IndexedDataMapOfShapeListOfShape()
@@ -164,7 +164,9 @@ def accessibility(aag):
     result = {
         "faceAccessibility": {"inaccessibleArea": 0, "numInaccessibleFaces": 0},
         "edgeAccessibility": {"inaccessibleLength": sum(geom.edge_length(aag.edge(e)) for e in edges),
-                              "numInaccessibleEdges": len(edges)},
+                              # A short edge is counted once for each of its two faces
+                              # (as the SDK counts them, seen on one body: 085DAP1110).
+                              "numInaccessibleEdges": len(edges) + len(short)},
         "vertexAccessibility": {"numInaccessibleVertices": len(corners)},
     }
     warnings = []

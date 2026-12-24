@@ -13,7 +13,7 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.BRepLib import BRepLib_ToolTriangulatedShape
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
 from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopTools import TopTools_IndexedMapOfShape
@@ -148,44 +148,52 @@ def _pad4(b, fill=b"\0"):
 
 
 def _buffers(meshes):
-    """Buffer data for meshes [(positions, normals, triangles)] in OCCT axes:
-    (accessors, bufferViews, body, [primitive without material])."""
+    """Buffer data for meshes [(positions, normals, triangles)] in OCCT axes
+    (normals and triangles None for lines and points): (accessors,
+    bufferViews, body, [primitive without material or mode]). Accessors run
+    as the SDK writes them: every mesh's positions, then the normals, then
+    the indices."""
     pos = [_gltf_axes(np.asarray(p, float)).astype(np.float32) if len(p) else np.zeros((0, 3), np.float32)
            for p, _, _ in meshes]
-    nrm = [_gltf_axes(np.asarray(v, float)).astype(np.float32) if len(v) else np.zeros((0, 3), np.float32)
-           for _, v, _ in meshes]
+    nrm = [None if v is None else _gltf_axes(np.asarray(v, float)).astype(np.float32) if len(v)
+           else np.zeros((0, 3), np.float32) for _, v, _ in meshes]
     idx = []
     for p, (_, _, t) in zip(pos, meshes):
         kind = np.uint16 if len(p) < 65536 else np.uint32
-        idx.append(np.asarray(t).astype(kind).ravel())
+        idx.append(None if t is None else np.asarray(t).astype(kind).ravel())
     pos_bytes = b"".join(p.tobytes() for p in pos)
-    nrm_bytes = b"".join(n.tobytes() for n in nrm)
+    nrm_bytes = b"".join(n.tobytes() for n in nrm if n is not None)
     idx_parts, offsets, at = [], [], 0
     for i in idx:
         offsets.append(at)
-        data = _pad4(i.tobytes())
-        idx_parts.append(data)
-        at += len(data)
+        if i is not None:
+            data = _pad4(i.tobytes())
+            idx_parts.append(data)
+            at += len(data)
     idx_bytes = b"".join(idx_parts)
-    n = len(meshes)
-    accessors, p_off = [], 0
+    accessors, prims, p_off = [], [], 0
     for p in pos:
         acc = {"bufferView": 0, "byteOffset": p_off, "componentType": 5126,
                "count": len(p), "type": "VEC3"}
         if len(p):
             acc["min"] = p.min(axis=0).tolist()
             acc["max"] = p.max(axis=0).tolist()
+        prims.append({"attributes": {"POSITION": len(accessors)}})
         accessors.append(acc)
         p_off += p.nbytes
     n_off = 0
-    for v in nrm:
-        accessors.append({"bufferView": 1, "byteOffset": n_off, "componentType": 5126,
-                          "count": len(v), "type": "VEC3"})
-        n_off += v.nbytes
-    for i, off in zip(idx, offsets):
-        accessors.append({"bufferView": 2, "byteOffset": off,
-                          "componentType": 5123 if i.dtype == np.uint16 else 5125,
-                          "count": len(i), "type": "SCALAR"})
+    for prim, v in zip(prims, nrm):
+        if v is not None:
+            prim["attributes"]["NORMAL"] = len(accessors)
+            accessors.append({"bufferView": 1, "byteOffset": n_off, "componentType": 5126,
+                              "count": len(v), "type": "VEC3"})
+            n_off += v.nbytes
+    for prim, i, off in zip(prims, idx, offsets):
+        if i is not None:
+            prim["indices"] = len(accessors)
+            accessors.append({"bufferView": 2, "byteOffset": off,
+                              "componentType": 5123 if i.dtype == np.uint16 else 5125,
+                              "count": len(i), "type": "SCALAR"})
     views = [
         {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes), "byteStride": 12,
          "target": 34962},
@@ -194,8 +202,8 @@ def _buffers(meshes):
         {"buffer": 0, "byteOffset": len(pos_bytes) + len(nrm_bytes),
          "byteLength": len(idx_bytes), "target": 34963},
     ]
-    prims = [{"attributes": {"NORMAL": n + k, "POSITION": k}, "indices": 2 * n + k, "mode": 4}
-             for k in range(n)]
+    for prim in prims:
+        prim["attributes"] = dict(sorted(prim["attributes"].items()))
     return accessors, views, pos_bytes + nrm_bytes + idx_bytes, prims
 
 
@@ -211,6 +219,7 @@ def write_glb(path, meshes, name, colors=None):
     accessors, views, body, primitives = _buffers(meshes)
     materials, material_of = [], {}
     for k, prim in enumerate(primitives):
+        prim["mode"] = 4
         if colors is not None:
             rgb = colors.get(k + 1, GRAY)
             if rgb not in material_of:
@@ -236,14 +245,38 @@ def write_glb(path, meshes, name, colors=None):
 # Turning cell colors and DFM issue colors, as the SDK draws them.
 CELL_COLORS = {"profile": (1.0, 1.0, 1.0), "nvStep": (0.451, 0.569, 0.745),
                "nvGroove": (0.784, 0.353, 0.980), "nvHole": (1.0, 0.667, 0.784)}
-DFM_COLORS = {"Thickness issues": (1.0, 0.0, 0.0), "Clearance issues": (1.0, 0.0, 0.0)}
+DFM_COLORS = {"Face issues": (1.0, 0.0, 0.0), "Edge issues": (1.0, 0.0, 0.0), "Vertex issues": (1.0, 0.0, 0.0),
+              "Thickness issues": (1.0, 0.0, 0.0), "Clearance issues": (1.0, 0.0, 0.0)}
+GROUP_MODES = {"Edge issues": 1, "Vertex issues": 0}  # glTF LINES and POINTS (triangles otherwise)
+
+
+def accessibility_groups(solid, lines, warnings):
+    """The DFM GLB's "Edge issues" and "Vertex issues" groups for a body's
+    inaccessible-edge (2203) and impossible-corner (2201) warnings; lines
+    are its edge_lines. An edge is drawn as its segments; the SDK leaves
+    the last point out (so the last segment is not drawn), and so do we."""
+    found = {w["code"]: w for w in warnings}
+    groups = []
+    if 2203 in found:
+        points = [p for e in found[2203]["edgeIds"] if e in lines
+                  for a, b in zip(lines[e][:-1], lines[e][1:]) for p in (a, b)]
+        groups.append(("Edge issues", [(np.array(points[:-1]), None, None)]))
+    if 2201 in found:
+        vertices = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(solid, TopAbs_VERTEX, vertices)
+        points = [BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertices.FindKey(v))).Coord() for v in found[2201]["vertexIds"]]
+        groups.append(("Vertex issues", [(np.array(points), None, None)]))
+    return groups
 
 
 def write_groups_glb(path, root, groups, colors):
     """A node root with one mesh per group [(name, [(positions, normals,
     triangles)])] under it, each in the material of its color (colors:
-    {name: rgb}; groups of one color share it). No groups: the root alone.
-    The turning GLB (root "cells") and the DFM GLB (root "DFM Analysis")."""
+    {name: rgb}). Groups in GROUP_MODES are lines or points (normals and
+    triangles None). Groups of one color share a material, but lines and
+    points get one apart from triangles, as the SDK writes them. No groups:
+    the root alone. The turning GLB (root "cells") and the DFM GLB (root
+    "DFM Analysis")."""
     if not groups:
         doc = {"asset": {"generator": GENERATOR, "version": "2.0"}, "scene": 0,
                "scenes": [{"nodes": [0]}], "nodes": [{"name": root}], "meshes": [],
@@ -253,12 +286,14 @@ def write_groups_glb(path, root, groups, colors):
     accessors, views, body, primitives = _buffers([m for _, meshes in groups for m in meshes])
     meshes, materials, material_of, at = [], [], {}, 0
     for name, group in groups:
-        rgb = colors[name]
-        if rgb not in material_of:
-            material_of[rgb] = len(materials)
-            materials.append(_material(rgb, len(materials)))
+        mode = GROUP_MODES.get(name, 4)
+        key = (colors[name], mode == 4)
+        if key not in material_of:
+            material_of[key] = len(materials)
+            materials.append(_material(colors[name], len(materials)))
         for prim in primitives[at:at + len(group)]:
-            prim["material"] = material_of[rgb]
+            prim["material"] = material_of[key]
+            prim["mode"] = mode
         meshes.append({"name": name, "primitives": primitives[at:at + len(group)]})
         at += len(group)
     doc = {
@@ -287,40 +322,38 @@ def _write_glb_file(path, doc, body):
 
 
 def edge_lines(solid):
-    """Face boundary edges as polylines on the solid's current mesh (OCCT
-    axes). Take them right after face_meshes: meshing another body that
-    shares edges with this one replaces their polylines."""
-    lines = []
+    """{edge id: polyline} of the face boundary edges on the solid's current
+    mesh (OCCT axes). Take them right after face_meshes: meshing another
+    body that shares edges with this one replaces their polylines."""
+    lines = {}
     edges = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(solid, TopAbs_EDGE, edges)
     faces = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
-    seen = set()
     for i in range(1, faces.Extent() + 1):
-        face = TopoDS.Face_s(faces.FindKey(i))
+        face = meshed = TopoDS.Face_s(faces.FindKey(i))
         loc = TopLoc_Location()
         tri = BRep_Tool.Triangulation_s(face, loc)
         if tri is not None and not mesh_inside(face, MESH_DEFLECTION):
-            face = mesh_alone(face, MESH_DEFLECTION, MESH_ANGLE)
+            meshed = mesh_alone(face, MESH_DEFLECTION, MESH_ANGLE)  # (as face_meshes does)
             loc = TopLoc_Location()
-            tri = BRep_Tool.Triangulation_s(face, loc)
+            tri = BRep_Tool.Triangulation_s(meshed, loc)
         if tri is None:
             continue
         trsf = loc.Transformation()
-        fe = TopTools_IndexedMapOfShape()
-        TopExp.MapShapes_s(face, TopAbs_EDGE, fe)
-        for j in range(1, fe.Extent() + 1):
-            edge = TopoDS.Edge_s(fe.FindKey(j))
-            eid = edges.FindIndex(edge)
-            if eid in seen:
+        own, drawn = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(face, TopAbs_EDGE, own)
+        TopExp.MapShapes_s(meshed, TopAbs_EDGE, drawn)
+        for j in range(1, own.Extent() + 1):
+            eid = edges.FindIndex(own.FindKey(j))
+            if eid in lines:
                 continue
-            poly = BRep_Tool.PolygonOnTriangulation_s(edge, tri, loc)
+            poly = BRep_Tool.PolygonOnTriangulation_s(TopoDS.Edge_s(drawn.FindKey(j)), tri, loc)
             if poly is None:
                 continue
-            seen.add(eid)
             nodes = poly.Nodes()
-            lines.append(np.array([tri.Node(nodes.Value(k)).Transformed(trsf).Coord()
-                                   for k in range(nodes.Lower(), nodes.Upper() + 1)]))
+            lines[eid] = np.array([tri.Node(nodes.Value(k)).Transformed(trsf).Coord()
+                                   for k in range(nodes.Lower(), nodes.Upper() + 1)])
     return lines
 
 
@@ -366,7 +399,7 @@ def render_png(path, bodies):
                 shades.append(_shade(n)[t])
     image, depth = _rasterize(np.concatenate(tris) if tris else np.zeros((0, 3, 3)),
                               np.concatenate(shades) if shades else np.zeros((0, 3)))
-    lines = [project(line) for _, body_lines in bodies for line in body_lines]
+    lines = [project(line) for _, body_lines in bodies for line in body_lines.values()]
     _draw_lines(image, depth, lines)
     Image.fromarray(image.reshape(IMAGE_SIZE, IMAGE_SIZE).astype(np.uint8)).convert("RGB").save(path)
 
