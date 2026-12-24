@@ -119,9 +119,9 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | `features.filletChains` | 55/59 (+4) | 4/4 (+12) |
 | `features.chamferChains` (same faces) | 197 of 244 (+30) | 97 of 97 (+3) |
 | chamfer count / `no_of_features` as the app stores them | 35/41 / 36/41 | 37/40 / 31/40 |
-| milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 34, 39, 43, 40, 43 of 43 | 31, 38, 37, 38, 38 of 40 |
-| `prismaticMilling` pockets with exact face sets | 111/131 (+56 extra) | 55/69 (+20) |
-| pocket count as the app stores it (feeds `no_of_features`) | 40/43 | 36/40 |
+| milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 38, 42, 43, 40, 43 of 43 | 31, 38, 37, 38, 39 of 40 |
+| `prismaticMilling` pockets with exact face sets | 125/131 (+6 extra) | 55/69 (+20) |
+| pocket count as the app stores it (feeds `no_of_features`) | 43/43 | 36/40 |
 | `nvFeatures`, all 81 parts: groove count as the app stores it / bodies with a `_turning.glb` | 77/81 / 22 of 22 | |
 | `nvFeatures` on the 22 lathe bodies: same cells and positions / total cell volume within 1% | 11/22 / 17/22 | |
 
@@ -157,8 +157,20 @@ normal (the facing walls of a narrow slit's mouth): such a plane joins the
 pocket next to it, with the chamfers on its rim. Every free flat in the
 image's outputs is reachable. On the 81 reference parts this removed the
 extra free flats of 383 and 812 and 30 of 32 on 229 (`no_of_features` 65/81
-to 67/81); the rest come from pocket grouping (229, 1156) and chamfers the
-image does not list (949, 1156).
+to 67/81); the rest come from chamfers (229, 949, 1156).
+
+Pocket grouping, also read from the image's outputs: a concave edge of about
+45 degrees (30 to 60) does not join a pocket, since walls meet floors and
+each other square; a bevel cut off that way (planes and cones at 45 degrees
+round a slot's edge) is no pocket, and its flat sides are end milled. A lone
+piece of a bore that a slot or slit runs into joins the pockets it meets
+whose faces run along the bore's axis (the bore and the slot are one cut);
+a bore half that took a slit's blocked wall stays apart, as in a clamp with
+a relief slot. A cut open at one end only is machined from that end. On the
+81 reference parts pockets with exact face sets went from 166 to 180 of 200;
+229 and 1156 now have the image's pocket count (11 and 46, all 46 exact on
+1156). On the 40 check parts nothing changed but two shoulder lists, which
+now match the image (45-degree steps are no shoulders).
 
 `milledFaces3Axes` (not read by the app): every plane, cylinder and cone
 face outside holes, with its 3-axis milling axes, whether the tool reaches

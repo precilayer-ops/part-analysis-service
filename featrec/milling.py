@@ -33,12 +33,13 @@ from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Dir, gp_Lin, gp_Pnt2d, gp_Vec
 
 from . import blends, geom
-from .aag import CONCAVE, SMOOTH
+from .aag import CONCAVE, CONVEX, SMOOTH
 from .lathe import boundary_points
 
 ANG_TOL = 1e-3  # rad
 BOX_TOL = 1e-3  # mm
 AXES = (gp_Vec(1, 0, 0), gp_Vec(0, 1, 0), gp_Vec(0, 0, 1))
+BEVEL = (math.radians(30), math.radians(60))  # concave edge angles that do not join a pocket
 REACH_GRID = 3  # sample points per face side for the reachability test
 REACH_GRID_MAX = 27  # finer grids (x3) are tried while no point lands inside the face
 REACH_START = 1e-3  # mm: rays start this far off the face
@@ -237,13 +238,19 @@ def _blends_in(aag, seeds, f, nb):
     return False
 
 
+def _joins(link):
+    """A concave edge joins two faces of a pocket unless it is a 45-degree
+    bevel's (30 to 60 degrees): walls meet floors and each other square."""
+    return link.kind == CONCAVE and not BEVEL[0] < link.angle < BEVEL[1]
+
+
 def _pockets(aag, cand):
     """Connected groups of candidate faces joined by concave edges. A smooth
     edge joins a face to the group only next to a face that is concave or
     curved inwards: corner blends and the walls they round off join, outer
     rounds between free flats do not."""
     seeds = {f for f in cand if _inside_curved(aag, f) or any(
-        link.kind == CONCAVE and nb in cand for nb, link in aag.neighbors(f).items())}
+        _joins(link) and nb in cand for nb, link in aag.neighbors(f).items())}
     groups, seen = [], set()
     for start in sorted(seeds):
         if start in seen:
@@ -257,7 +264,7 @@ def _pockets(aag, cand):
             for nb, link in aag.neighbors(f).items():
                 if nb not in cand or nb in group:
                     continue
-                if link.kind == CONCAVE or (link.kind == SMOOTH and _blends_in(aag, seeds, f, nb)):
+                if _joins(link) or (link.kind == SMOOTH and _blends_in(aag, seeds, f, nb)):
                     stack.append(nb)
         seen |= group
         groups.append(group)
@@ -327,6 +334,11 @@ def _through_axis(aag, group):
     return None
 
 
+def _open_along(aag, rays, group, axis):
+    """Whether a side milling tool can come along the axis to any face of the group."""
+    return any(rays.side_axes(aag, f, [axis]) for f in sorted(group))
+
+
 def _axes(aag, rays, group):
     """Tool axes the pocket is machined along. Floors (planes joined to the
     rest by concave or smooth edges, reachable along their normal) are taken
@@ -337,6 +349,9 @@ def _axes(aag, rays, group):
         key=lambda f: -geom.face_area(aag.face(f)))
     options = [face_normal(aag, f) for f in floors if rays.reachable(aag, f, face_normal(aag, f))]
     through = _through_axis(aag, group)
+    if through is not None and not _open_along(aag, rays, group, through) and _open_along(
+            aag, rays, group, through.Reversed()):
+        through = through.Reversed()  # a cut open at one end only is machined from that end
     if through is not None:
         # In a cut through the part, a floor counts only as the bottom of a
         # channel (walls on both sides), not of an open step.
@@ -546,6 +561,43 @@ def _join_blocked_flats(aag, rays, groups, cand, stock, chamfer_faces):
     return blocked
 
 
+def _runs_along(aag, group, axis):
+    """Whether every face of the group runs along the axis: a wall for it, or
+    a cone about a parallel axis."""
+    return all(_parallel(aag, f, axis) or (aag.kinds[f] == geom.CONE and abs(abs(
+        gp_Vec(geom.axis_of(aag.face(f))[1]).Dot(axis)) - 1) < ANG_TOL) for f in group)
+
+
+def _is_bevel(aag, group):
+    """Planes, cylinders and cones joined by smooth edges only that share no
+    axis they all run along: a 45-degree bevel round a slot's edge, not a
+    pocket. Its planes are milled with the tool's end."""
+    if any(aag.kinds[f] not in (geom.PLANE, geom.CYLINDER, geom.CONE) for f in group):
+        return False
+    if any(link.kind == CONCAVE and nb in group for f in group for nb, link in aag.neighbors(f).items()):
+        return False
+    axes = list(AXES) + [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in group if aag.kinds[f] != geom.PLANE]
+    return not any(_runs_along(aag, group, a) for a in axes)
+
+
+def _join_across_bores(aag, groups):
+    """A lone piece of a bore that a slot or slit runs into joins the pockets
+    it meets in convex edges whose faces all run along its axis: bore and
+    slot are cut as one. (A bore half that took a slit's blocked wall is no
+    longer alone and stays apart, as in a clamp with a relief slot.)"""
+    groups = [set(g) for g in groups]
+    lone = sorted(f for g in groups if len(g) == 1 for f in g if aag.kinds[f] == geom.CYLINDER)
+    for c in lone:
+        mine = next(g for g in groups if c in g)
+        axis = gp_Vec(geom.axis_of(aag.face(c))[1])
+        for nb, link in sorted(aag.neighbors(c).items()):
+            other = next((g for g in groups if nb in g), None)
+            if link.kind == CONVEX and other is not None and other is not mine and _runs_along(aag, other, axis):
+                mine |= other
+                groups.remove(other)
+    return groups
+
+
 def recognize(aag, box, exclude, chamfer_faces):
     """Returns (features dict, faces owned by pockets and shoulders).
     `exclude` are faces already owned by holes and turning. A chamfer joins a
@@ -556,9 +608,13 @@ def recognize(aag, box, exclude, chamfer_faces):
     groups = _pockets(aag, cand - stock - chamfer_faces)
     rays = Rays(aag)
     blocked = _join_blocked_flats(aag, rays, groups, cand, stock, chamfer_faces)
+    groups = _join_across_bores(aag, groups)
     pockets, shoulders, end_milling, owned = [], [], [], set()
     for group in groups:
         owned |= group
+        if _is_bevel(aag, group):
+            end_milling += [_end_milling_face(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
+            continue
         if _is_step(aag, group):
             # Two planes in one concave edge: a shoulder when the tool reaches
             # both, end milling of the floor when the wall is blocked.

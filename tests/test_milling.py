@@ -4,12 +4,14 @@ import math
 import pytest
 from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
+                             BRepPrimAPI_MakePrism)
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
 from featrec import export, milled, milling, summary
 from featrec.aag import AAG
@@ -209,3 +211,57 @@ def test_narrow_slit_mouth_joins_its_pocket():
     # The plate's six sides, its +x side cut in two by the slit.
     assert sorted(x["normalAxis"] for x in f["freeFlat"]) == sorted(
         [[1, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
+
+
+def stadium(x0, x1, y, r, z0, z1):
+    """A slot with round ends (centres x0 and x1, half width r) from z0 to z1."""
+    body = box(x0, y - r, z0, x1 - x0, 2 * r, z1 - z0)
+    for x, inward in ((x0, 1), (x1, -1)):  # (seams inside the box)
+        end = gp_Ax2(gp_Pnt(x, y, z0), gp_Dir(0, 0, 1), gp_Dir(inward, 0, 0))
+        body = BRepAlgoAPI_Fuse(body, BRepPrimAPI_MakeCylinder(end, r, z1 - z0).Shape()).Shape()
+    return body
+
+
+def bore(x, y, r, z0, z1):
+    axis = gp_Ax2(gp_Pnt(x, y, z0), gp_Dir(0, 0, 1), gp_Dir(1 if x < 30 else -1, 0, 0))
+    return BRepPrimAPI_MakeCylinder(axis, r, z1 - z0).Shape()
+
+
+def test_slot_across_a_bore_is_one_pocket():
+    # A 4 mm slot through a plate, crossing a 16 mm bore: the bore's two arcs
+    # each meet both ends of the slot, and the SDK cuts it all as one pocket.
+    plate = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 10), bore(30, 20, 8, -1, 11)).Shape()
+    f = features(BRepAlgoAPI_Cut(plate, stadium(15, 45, 20, 2, -1, 11)).Shape())
+    (pocket,) = f["prismaticMilling"]
+    assert len(pocket["faceIds"]) == 8  # two arcs, and each end's two walls and round
+    assert len(f["freeFlat"]) == 6
+
+
+def test_clamp_bore_with_relief_slot_stays_apart():
+    # A bore slit to the plate's -x edge (2 mm, its walls out of a tool's
+    # reach) with a 1 mm relief slot opposite: each half of the bore takes the
+    # slit wall next to it, and the relief is a pocket of its own (as in the SDK).
+    plate = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 12), bore(30, 20, 5, -1, 13)).Shape()
+    plate = BRepAlgoAPI_Cut(plate, box(-1, 19, -1, 31, 2, 14)).Shape()
+    f = features(BRepAlgoAPI_Cut(plate, box(30, 19.5, -1, 6, 1, 14)).Shape())
+    assert sorted(len(p["faceIds"]) for p in f["prismaticMilling"]) == [2, 2, 3]
+
+
+def test_bevel_between_two_slots_is_end_milling():
+    # An 8 mm slot from below whose top narrows at 45 degrees into a 4 mm
+    # slot through the rest of the plate. The bevel meets the wide slot's
+    # walls in 45-degree concave edges: it is no part of either pocket, and
+    # its two flat sides are end milled (as in the SDK).
+    outline = BRepBuilderAPI_MakePolygon()
+    for y, z in ((16, -1), (24, -1), (24, 5), (22, 7), (18, 7), (16, 5)):
+        outline.Add(gp_Pnt(20, y, z))
+    outline.Close()
+    wide = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(20, 0, 0)).Shape()
+    for x, inward in ((20, 1), (40, -1)):
+        wide = BRepAlgoAPI_Fuse(wide, bore(x, 20, 4, -1, 5)).Shape()
+        cone = gp_Ax2(gp_Pnt(x, 20, 5), gp_Dir(0, 0, 1), gp_Dir(inward, 0, 0))
+        wide = BRepAlgoAPI_Fuse(wide, BRepPrimAPI_MakeCone(cone, 4, 2, 2).Shape()).Shape()
+    plate = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 10), wide).Shape()
+    f = features(BRepAlgoAPI_Cut(plate, stadium(20, 40, 20, 2, 6, 11)).Shape())
+    assert sorted(len(p["faceIds"]) for p in f["prismaticMilling"]) == [4, 4]
+    assert [e["area"] for e in f["endMilling"]] == [pytest.approx(20 * 2 * math.sqrt(2))] * 2
