@@ -6,16 +6,16 @@ pushes it to `ghcr.io/<owner>/<repo>:<version>-<commit>`. A push to a
 deployment branch then deploys it: it runs [`deploy/deploy.sh`](../deploy/deploy.sh)
 on the deployment's host over SSH.
 
-| Branch | Host | Port | Old app's env file (copied at host setup) |
-|---|---|---|---|
-| `dev-8xparts` | `EC2` | 3001 | `/home/ubuntu/8xp_ndcs_quaoar_app/dev-8xparts/.env.development` |
-| `prod-8xparts` | `EC2` | 3002 | `/home/ubuntu/8xp_ndcs_quaoar_app/prod-8xparts/.env.production` |
-| `dev-ndcs` | `EC2` | 3003 | `/home/ubuntu/8xp_ndcs_quaoar_app/dev-ndcs/.env.development` |
-| `prod-ndcs` | `EC2` | 3004 | `/home/ubuntu/8xp_ndcs_quaoar_app/prod-ndcs/.env.production` |
-| `dev-pipl` | `EC2` | 3005 | `/home/ubuntu/8xp_ndcs_quaoar_app/dev-pipl/.env.development` |
-| `prod-pipl` | `EC2` | 3006 | `/home/ubuntu/8xp_ndcs_quaoar_app/prod-pipl/.env.production` |
-| `dev-pipl-deploy` | `PIPL_EC2` | 4004 | `/opt/quaoar-app/dev-pipl-deploy/.env.development.pipl` |
-| `prod-pipl-deploy` | `PIPL_EC2` | 4005 | `/opt/quaoar-app/prod-pipl-deploy/.env.production.pipl` |
+| Branch | Host | Port | Old app's pm2 process | Old app's env file (copied at host setup) |
+|---|---|---|---|---|
+| `dev-8xparts` | `EC2` | 3001 | `dev-qr-8xparts` | `/home/ubuntu/8xp_ndcs_quaoar_app/dev-8xparts/.env.development` |
+| `prod-8xparts` | `EC2` | 3002 | `prod-qr-8xparts` | `/home/ubuntu/8xp_ndcs_quaoar_app/prod-8xparts/.env.production` |
+| `dev-ndcs` | `EC2` | 3003 | `dev-qr-ndcs` | `/home/ubuntu/8xp_ndcs_quaoar_app/dev-ndcs/.env.development` |
+| `prod-ndcs` | `EC2` | 3004 | `prod-qr-ndcs` | `/home/ubuntu/8xp_ndcs_quaoar_app/prod-ndcs/.env.production` |
+| `dev-pipl` | `EC2` | 3005 | `dev-qr-pipl` | `/home/ubuntu/8xp_ndcs_quaoar_app/dev-pipl/.env.development` |
+| `prod-pipl` | `EC2` | 3006 | `prod-qr-pipl` | `/home/ubuntu/8xp_ndcs_quaoar_app/prod-pipl/.env.production` |
+| `dev-pipl-deploy` | `PIPL_EC2` | 4004 | `dev-quaoar-backend-pipl` | `/opt/quaoar-app/dev-pipl-deploy/.env.development.pipl` |
+| `prod-pipl-deploy` | `PIPL_EC2` | 4005 | `prod-quaoar-backend-pipl` | `/opt/quaoar-app/prod-pipl-deploy/.env.production.pipl` |
 
 Branches, hosts and ports are the old app's deploy workflow's. Check each port
 on the host before switching it over (`sudo ss -ltnp`). The 8xparts processes
@@ -60,14 +60,17 @@ The other settings are in [`service/settings.py`](../service/settings.py).
 ## Switching a deployment over
 
 The old app holds the port, so the first deploy of each deployment stops it.
-Use `dev-ndcs` as the example:
+Use `dev-pipl-deploy` as the example (the first to switch):
 
-1. On the host: `pm2 stop dev-qr-ndcs && pm2 save` (pm2 names are in the old
-   workflow).
+1. On the host: `pm2 stop dev-quaoar-backend-pipl && pm2 save` (the table
+   gives each deployment's process).
 2. Push the branch, or re-run the workflow for it. The deploy fails, with no
    change made, if the port is still taken.
-3. To go back to the old app: `docker stop featrec-dev-ndcs` and then
-   `pm2 start dev-qr-ndcs && pm2 save`.
+3. To go back to the old app: `docker stop featrec-dev-pipl-deploy` and then
+   `pm2 start dev-quaoar-backend-pipl && pm2 save`.
+
+The old app's `src` on `dev-pipl-deploy` is the code the service follows
+(commit 1e31583), so its answers and records should not change.
 
 ## Rolling back
 
