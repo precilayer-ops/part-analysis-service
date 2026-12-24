@@ -50,6 +50,9 @@ FLAT = 1e-9  # a segment whose R changes less than this (relative) is horizontal
 VERTICAL = 1e-3
 MAX_SECTIONS = 24  # half-planes tried at most, when the first crosses a milled feature
 EVEN_SECTIONS = 8
+# Each section cuts the whole body: on a large body fewer are tried, at most
+# SECTION_FACES // its faces (one each 32 s on a 24,524-face part).
+SECTION_FACES = 25000
 PROBE = 1e-3  # mm: a chord starts only if this far along it is removed material
 SLIVER = 1e-2  # mm: shorter chords, and cells thinner along the axis, are ignored
 MESH_DEFLECTION = 0.01  # mm, for the GLB
@@ -622,9 +625,12 @@ def build(solid, loc, direction, kinds):
     reaches the smaller outer radius, or with equal ones the end face
     reaching less far in (as the SDK orients it). kinds: {face id: surface
     kind} of the turned faces."""
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
+    most = max(1, SECTION_FACES // faces.Extent())
     for attempt in range(2):
         found = None
-        for angle in _angles(solid, loc, direction, kinds):
+        for angle in _angles(solid, loc, direction, kinds)[:most]:
             sec = _section(solid, loc, direction, angle, kinds)
             # Milled features only take material away: a section crossing
             # none is the turned profile; else the one with the most material.

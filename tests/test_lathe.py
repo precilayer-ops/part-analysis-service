@@ -122,3 +122,22 @@ def test_thin_disk_turned_all_over_is_lathe():
     res = body(BRepAlgoAPI_Cut(disk, hole).Shape())
     assert res["type"] == "CNC_MILLING"
     assert "nvFeatures" not in res["features"]
+
+
+def test_sections_capped_on_large_bodies(monkeypatch):
+    # A slot right across the shaft: every half-plane crosses it, so several
+    # are tried; a body with SECTION_FACES / 2 faces gets two per
+    # orientation, and still a profile.
+    from featrec import turning
+    from featrec.aag import AAG
+    slot = BRepPrimAPI_MakeBox(gp_Pnt(20, -20, -2), 5, 40, 4).Shape()
+    solid = extract_solids(BRepAlgoAPI_Cut(cyl(0, 10, 50), slot).Shape())[0]
+    calls, section = [], turning._section
+    monkeypatch.setattr(turning, "_section", lambda *a: calls.append(a[3]) or section(*a))
+    inspect_body(solid)
+    assert len(calls) > 4
+    monkeypatch.setattr(turning, "SECTION_FACES", 2 * AAG(solid).n)
+    calls.clear()
+    f = inspect_body(solid)[1]["features"]
+    assert len(calls) in (2, 4)  # (twice more when the axis is turned round)
+    assert f["nvFeatures"]["segments"]
