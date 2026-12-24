@@ -3,6 +3,7 @@ import json
 import struct
 
 import numpy as np
+import pytest
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
@@ -69,3 +70,33 @@ def test_turning_glb(tmp_path):
     assert [m["name"] for m in turning["meshes"]] == ["profile", "nvStep"]
     assert [m["pbrMetallicRoughness"]["baseColorFactor"] for m in turning["materials"]] == [
         list(CELL_COLORS["profile"]) + [1.0], list(CELL_COLORS["nvStep"]) + [1.0]]
+
+
+def _stray_node(shape):
+    """Meshes the shape and moves one node of its first face 1 m away, as
+    the mesher does on some faces of invalid solids. Returns that face."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+    BRepMesh_IncrementalMesh(shape, 0.005, False, 0.5, False)  # (finer than any mesh we make)
+    face = TopoDS.Face_s(TopExp_Explorer(shape, TopAbs_FACE).Current())
+    BRep_Tool.Triangulation_s(face, TopLoc_Location()).SetNode(1, gp_Pnt(1000, 0, 0))
+    return face
+
+
+def test_stray_mesh_node_is_meshed_again():
+    from featrec import export
+    face = _stray_node(BRepPrimAPI_MakeBox(10, 20, 30).Shape())
+    assert not export.mesh_inside(face, 0.1)
+    assert export.mesh_inside(export.mesh_alone(face, 0.1, 0.5), 0.1)
+
+
+def test_bounding_box_uses_no_mesh_on_the_solid():
+    from featrec import summary
+    solid = BRepPrimAPI_MakeBox(10, 20, 30).Shape()
+    _stray_node(solid)
+    box = summary.bounding_box(solid)
+    assert [box[k + 3] - box[k] for k in range(3)] == [pytest.approx(10), pytest.approx(20), pytest.approx(30)]

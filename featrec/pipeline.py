@@ -56,7 +56,7 @@ def inspect_body(solid):
         "processingTime": round(time.time() - started, 3),
         "type": body_type,
         "semanticCodes": {"warnings": warnings},  # dropped when empty, as the SDK does
-        "summary": summary.compute(solid, aag),
+        "summary": summary.compute(solid, aag, box),
         # Not computed: the SDK's rule for this list is internal (it is not
         # "faces in no feature"); it is empty on most of its outputs.
         "unrecognized": [],

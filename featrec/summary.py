@@ -1,14 +1,16 @@
 """The body "summary" block: counts, bounding box, lengths, areas, volume."""
 from OCP.Bnd import Bnd_Box
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.GProp import GProp_GProps
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedMapOfShape
+from OCP.TopoDS import TopoDS
 
-from . import geom
+from . import export, geom
 
 BBOX_MESH_DEFLECTION = 0.01  # mm
 
@@ -23,17 +25,25 @@ def bounding_box(solid):
     """(xmin, ymin, zmin, xmax, ymax, zmax), taken from a fine mesh: it matches
     the reference better than the exact box (which sits slightly outside the
     facets on curved parts) and is about 10x faster on large freeform parts.
-    The mesh stays on the solid, so repeated calls are cheap."""
-    BRepMesh_IncrementalMesh(solid, BBOX_MESH_DEFLECTION, False, 0.5, True)
+    The mesh is made on a copy, so no mesh already on the solid is used, and
+    a face meshed with stray nodes is meshed again on its own."""
+    copy = BRepBuilderAPI_Copy(solid, True, False).Shape()
+    BRepMesh_IncrementalMesh(copy, BBOX_MESH_DEFLECTION, False, 0.5, True)
     box = Bnd_Box()
-    BRepBndLib.Add_s(solid, box, True)
+    faces = _count(copy, TopAbs_FACE)
+    for i in range(1, faces.Extent() + 1):
+        face = TopoDS.Face_s(faces.FindKey(i))
+        if not export.mesh_inside(face, BBOX_MESH_DEFLECTION):
+            face = export.mesh_alone(face, BBOX_MESH_DEFLECTION, 0.5)
+        BRepBndLib.Add_s(face, box, True)
     box.SetGap(0.0)
     return box.Get()
 
 
-def compute(solid, aag):
+def compute(solid, aag, box):
+    """The summary block; box is the solid's bounding_box."""
     edges = _count(solid, TopAbs_EDGE)
-    xmin, ymin, zmin, xmax, ymax, zmax = bounding_box(solid)
+    xmin, ymin, zmin, xmax, ymax, zmax = box
     vol = GProp_GProps()
     BRepGProp.VolumeProperties_s(solid, vol)
 

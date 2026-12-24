@@ -6,7 +6,10 @@ import json
 import struct
 
 import numpy as np
+from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.BRepLib import BRepLib_ToolTriangulatedShape
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools
@@ -81,10 +84,33 @@ def _gltf_axes(a):
     return np.stack([a[:, 0], a[:, 2], -a[:, 1]], axis=1)
 
 
+def mesh_inside(face, deflection):
+    """False when the face's mesh has a node further outside the face's own
+    box than the box is wide: on some faces of invalid solids the mesher
+    leaves a node it never set, anywhere in space. (Sound meshes of cones,
+    tori and freeform faces do reach a little past that box.)"""
+    exact, meshed = Bnd_Box(), Bnd_Box()
+    BRepBndLib.Add_s(face, exact, False)
+    BRepBndLib.Add_s(face, meshed, True)
+    e = exact.Get()
+    exact.Enlarge(max(max(e[k + 3] - e[k] for k in range(3)), deflection))
+    lo, hi = exact.Get()[:3], exact.Get()[3:]
+    m = meshed.Get()
+    return all(lo[k] <= m[k] and m[k + 3] <= hi[k] for k in range(3))
+
+
+def mesh_alone(face, deflection, angle):
+    """A copy of the face meshed on its own (its solid left as it is)."""
+    alone = TopoDS.Face_s(BRepBuilderAPI_Copy(face, True, False).Shape())
+    BRepMesh_IncrementalMesh(alone, deflection, False, angle, False)
+    return alone
+
+
 def face_meshes(solid):
     """Per face (in face-id order): positions, normals (both N x 3, OCCT
     axes) and triangles (M x 3 indices, counter-clockwise seen from outside).
-    Replaces any finer mesh already on the solid."""
+    Replaces any finer mesh already on the solid. A face meshed with stray
+    nodes is meshed again on its own."""
     BRepTools.Clean_s(solid)
     BRepMesh_IncrementalMesh(solid, MESH_DEFLECTION, False, MESH_ANGLE, True)
     faces = TopTools_IndexedMapOfShape()
@@ -94,6 +120,10 @@ def face_meshes(solid):
         face = TopoDS.Face_s(faces.FindKey(i))
         loc = TopLoc_Location()
         tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is not None and not mesh_inside(face, MESH_DEFLECTION):
+            face = mesh_alone(face, MESH_DEFLECTION, MESH_ANGLE)
+            loc = TopLoc_Location()
+            tri = BRep_Tool.Triangulation_s(face, loc)
         if tri is None:
             out.append((np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.uint32)))
             continue
@@ -270,6 +300,10 @@ def edge_lines(solid):
         face = TopoDS.Face_s(faces.FindKey(i))
         loc = TopLoc_Location()
         tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is not None and not mesh_inside(face, MESH_DEFLECTION):
+            face = mesh_alone(face, MESH_DEFLECTION, MESH_ANGLE)
+            loc = TopLoc_Location()
+            tri = BRep_Tool.Triangulation_s(face, loc)
         if tri is None:
             continue
         trsf = loc.Transformation()
