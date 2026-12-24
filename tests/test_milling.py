@@ -4,10 +4,10 @@ import math
 import pytest
 from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
-from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
+from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
@@ -156,3 +156,56 @@ def test_configuration_without_an_axis():
     faces = milled.recognize(aag, export.face_meshes(solid), summary.bounding_box(solid), found, set())
     assert len(faces) == 6 and not any(a["isMachinable"] for f in faces for a in f["millingAxes"]
                                        if a["type"] == "sideMilling")
+
+
+def chamfer(shape, distance, pick):
+    """The shape with every edge whose two end points satisfy pick chamfered."""
+    mk = BRepFilletAPI_MakeChamfer(shape)
+    exp = TopExp_Explorer(shape, TopAbs_EDGE)
+    while exp.More():
+        edge = TopoDS.Edge_s(exp.Current())
+        ends = [BRep_Tool.Pnt_s(v) for v in (TopExp.FirstVertex_s(edge), TopExp.LastVertex_s(edge))]
+        if all(pick(p) for p in ends):
+            mk.Add(distance, edge)
+        exp.Next()
+    return mk.Shape()
+
+
+def test_chamfer_round_a_pocket_opening_is_no_free_flat():
+    # A 20 x 10 pocket with rounded corners and its rim chamfered, and one
+    # outer top edge chamfered: the rim's flat chamfers have no concave edge,
+    # but only the outer chamfer is a free flat (as in the SDK).
+    block = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 10), box(20, 15, 5, 20, 10, 10)).Shape()
+    rounded = BRepFilletAPI_MakeFillet(block)
+    exp = TopExp_Explorer(block, TopAbs_EDGE)
+    while exp.More():
+        edge = TopoDS.Edge_s(exp.Current())
+        a, b = (BRep_Tool.Pnt_s(v) for v in (TopExp.FirstVertex_s(edge), TopExp.LastVertex_s(edge)))
+        if abs(a.X() - b.X()) < 1e-6 and abs(a.Y() - b.Y()) < 1e-6 and min(a.Z(), b.Z()) > 4.99:
+            rounded.Add(2, edge)  # the pocket's four corners
+        exp.Next()
+    rim = chamfer(rounded.Shape(), 1, lambda p: p.Z() > 9.99 and 19.99 < p.X() < 40.01 and 14.99 < p.Y() < 25.01)
+    f = features(chamfer(rim, 1, lambda p: p.Z() > 9.99 and p.Y() < 0.01))
+    chamfers = {i for c in f["chamferChains"] for i in c["faceIds"]}
+    flats = [x for x in f["freeFlat"] if x["faceId"] in chamfers]
+    assert len(flats) == 1 and flats[0]["isChamfer"]
+    assert flats[0]["normalAxis"][1] < 0  # the outer one, on the -y side
+
+
+def test_narrow_slit_mouth_joins_its_pocket():
+    # A plate slit from its +x edge: a 2 mm wide mouth (no tool reaches its
+    # walls along their normals) with chamfered outer edges, opening into a
+    # 6 mm slot with a rounded end. The mouth's walls and chamfers belong to
+    # the slot's pocket, not to the free flats (as in the SDK).
+    plate = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 10), box(50, 19, -1, 11, 2, 12)).Shape()
+    plate = BRepAlgoAPI_Cut(plate, box(35, 17, -1, 15, 6, 12)).Shape()
+    end = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(35, 20, -1), gp_Dir(0, 0, 1)), 3, 12).Shape()
+    slit = chamfer(BRepAlgoAPI_Cut(plate, end).Shape(), 0.5,
+                   lambda p: p.X() > 59.99 and 18.99 < p.Y() < 21.01)
+    f = features(slit)
+    (pocket,) = f["prismaticMilling"]
+    # the round end, two slot walls, two shoulders, two mouth walls, two chamfers
+    assert len(pocket["faceIds"]) == 9
+    # The plate's six sides, its +x side cut in two by the slit.
+    assert sorted(x["normalAxis"] for x in f["freeFlat"]) == sorted(
+        [[1, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])

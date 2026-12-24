@@ -505,14 +505,57 @@ def _is_step(aag, group):
             and all(sum(lk.kind == CONCAVE for lk in aag.neighbors(f).values()) == 1 for f in (a, b)))
 
 
+def _on_inner_loop(aag, fid):
+    """Whether the face meets a neighbouring plane on one of that plane's
+    inner loops (as a chamfer round a pocket's opening does)."""
+    for nb, link in aag.neighbors(fid).items():
+        if aag.kinds[nb] != geom.PLANE:
+            continue
+        outer = []
+        exp = TopExp_Explorer(BRepTools.OuterWire_s(aag.face(nb)), TopAbs_EDGE)
+        while exp.More():
+            outer.append(exp.Current())
+            exp.Next()
+        if any(not any(aag.edge(e).IsSame(o) for o in outer) for e in link.edges):
+            return True
+    return False
+
+
+def _join_blocked_flats(aag, rays, groups, cand, stock, chamfer_faces):
+    """Planes with no concave edge that no tool reaches along their normal
+    (the facing walls of a narrow slit's mouth) join the pocket next to them,
+    and so does a chamfer on their rim whose other faces are stock or that
+    pocket. Returns the blocked planes: none of them is a free flat."""
+    in_group = {f: g for g in groups for f in g}
+    blocked = set()
+    for f in sorted(cand - stock - chamfer_faces - set(in_group)):
+        if aag.kinds[f] != geom.PLANE or any(link.kind == CONCAVE for link in aag.neighbors(f).values()):
+            continue
+        if rays.reachable(aag, f, face_normal(aag, f)):
+            continue
+        blocked.add(f)
+        group = next((in_group[nb] for nb in sorted(aag.neighbors(f)) if nb in in_group), None)
+        if group is not None:
+            group.add(f)
+            in_group[f] = group
+    for c in sorted(chamfer_faces & (cand - set(in_group))):
+        near = [nb for nb in aag.neighbors(c) if nb not in stock]
+        if (aag.kinds[c] == geom.PLANE and near and all(nb in in_group for nb in near)
+                and len({id(in_group[nb]) for nb in near}) == 1 and any(nb in blocked for nb in near)):
+            in_group[near[0]].add(c)
+    return blocked
+
+
 def recognize(aag, box, exclude, chamfer_faces):
     """Returns (features dict, faces owned by pockets and shoulders).
-    `exclude` are faces already owned by holes and turning; chamfer faces
-    never join a pocket but are reported as free flats when planar."""
+    `exclude` are faces already owned by holes and turning. A chamfer joins a
+    pocket only at a narrow slit's mouth; otherwise it is reported as a free
+    flat when planar, unless it rims an opening in a plane."""
     cand = {f for f in aag.ids() if f not in exclude}
     stock = {f for f in cand if aag.kinds[f] == geom.PLANE and _on_box(aag, f, box)}
     groups = _pockets(aag, cand - stock - chamfer_faces)
     rays = Rays(aag)
+    blocked = _join_blocked_flats(aag, rays, groups, cand, stock, chamfer_faces)
     pockets, shoulders, end_milling, owned = [], [], [], set()
     for group in groups:
         owned |= group
@@ -531,7 +574,9 @@ def recognize(aag, box, exclude, chamfer_faces):
         pockets.append(_pocket(aag, rays, group))
 
     free_flat, side = [], []
-    for f in sorted(cand - owned):
+    for f in sorted(cand - owned - blocked):
+        if f in chamfer_faces and _on_inner_loop(aag, f):
+            continue
         if aag.kinds[f] == geom.PLANE and not any(
                 link.kind == CONCAVE for link in aag.neighbors(f).values()):
             free_flat.append(_free_flat(aag, rays, f, chamfer_faces))

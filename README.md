@@ -118,9 +118,9 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | all 121 parts: `maximumTurnedState` volume, contour length and centre / the same for lathe bores | 22/27 / 18-19 of 22 | |
 | `features.filletChains` | 55/59 (+4) | 4/4 (+12) |
 | `features.chamferChains` (same faces) | 197 of 244 (+30) | 97 of 97 (+3) |
-| chamfer count / `no_of_features` as the app stores them | 35/41 / 34/41 | 37/40 / 31/40 |
+| chamfer count / `no_of_features` as the app stores them | 35/41 / 36/41 | 37/40 / 31/40 |
 | milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 34, 39, 43, 40, 43 of 43 | 31, 38, 37, 38, 38 of 40 |
-| `prismaticMilling` pockets with exact face sets | 89/131 (+67 extra) | 55/69 (+20) |
+| `prismaticMilling` pockets with exact face sets | 111/131 (+56 extra) | 55/69 (+20) |
 | pocket count as the app stores it (feeds `no_of_features`) | 40/43 | 36/40 |
 | `nvFeatures`, all 81 parts: groove count as the app stores it / bodies with a `_turning.glb` | 77/81 / 22 of 22 | |
 | `nvFeatures` on the 22 lathe bodies: same cells and positions / total cell volume within 1% | 11/22 / 17/22 | |
@@ -149,6 +149,16 @@ machined along its through direction, plus a floor's normal only when the
 floor has walls on both sides (a channel, not an open step). Remaining gaps:
 through-profiles joined by convex edges and small outer rounds at notch
 ends.
+
+Free flats: planes with no concave edge outside pockets, holes and turning.
+Two exceptions follow the image: a chamfer round an opening in a plane (a
+pocket's rim) is not one, and neither is a plane no tool reaches along its
+normal (the facing walls of a narrow slit's mouth): such a plane joins the
+pocket next to it, with the chamfers on its rim. Every free flat in the
+image's outputs is reachable. On the 81 reference parts this removed the
+extra free flats of 383 and 812 and 30 of 32 on 229 (`no_of_features` 65/81
+to 67/81); the rest come from pocket grouping (229, 1156) and chamfers the
+image does not list (949, 1156).
 
 `milledFaces3Axes` (not read by the app): every plane, cylinder and cone
 face outside holes, with its 3-axis milling axes, whether the tool reaches
