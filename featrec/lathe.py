@@ -248,13 +248,34 @@ def _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi):
 
 
 
+def obstructions(aag, loc, direction, cats):
+    """extras.latheObstructions: each cylinder or cone about the axis that
+    meets a face that is not turned smoothly or in a concave corner (a
+    milled feature cutting into it), with the length along the axis of the
+    edges where they meet."""
+    dv = gp_Vec(direction)
+    out = []
+    for fid in aag.ids():
+        if aag.kinds[fid] not in (geom.CYLINDER, geom.CONE):
+            continue
+        if not _on_axis(loc, direction, revolution_axis(aag.face(fid))):
+            continue
+        zs = [gp_Vec(loc, p).Dot(dv) for nb, link in aag.neighbors(fid).items()
+              if link.kind in (SMOOTH, CONCAVE) and nb not in cats
+              for e in link.edges for p in _edge_points(aag.edge(e))]
+        if zs:
+            out.append({"id": fid, "length": max(zs) - min(zs)})
+    return out
+
+
 def analyze(aag, meshes):
-    """Returns (type, lathe features, faces they own, turning profile) for a
-    body (meshes: its export.face_meshes); type is CNC_MILLING with no
-    features or profile when the body is not turned."""
+    """Returns (type, lathe features, faces they own, turning profile, lathe
+    obstructions) for a body (meshes: its export.face_meshes); type is
+    CNC_MILLING with no features, profile or obstructions when the body is
+    not turned."""
     axes = candidate_axes(aag)
     if not axes:
-        return "CNC_MILLING", {}, set(), None
+        return "CNC_MILLING", {}, set(), None, []
     best = axes[0]
     loc, direction, cats = best["loc"], best["dir"], best["cats"]
     rmax, z_lo, z_hi = radial_extent(aag, loc, direction)
@@ -264,14 +285,14 @@ def analyze(aag, meshes):
     outer_r = max((radial_extent(aag, loc, direction, [f])[0] for f in outer), default=0.0)
     if (rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax
             or max((geom.u_span(aag.face(f)) for f in outer), default=0.0) < FULL_TURN):
-        return "CNC_MILLING", {}, set(), None
+        return "CNC_MILLING", {}, set(), None, []
 
     turn_planes, bore_planes = _split_planes(aag, cats, internal)
     bores = _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi)
     turned = set(outer) | turn_planes
     owned = turned | bore_planes | internal
     if len(owned) < aag.n and (z_hi - z_lo) / (2 * rmax) < MIN_LENGTH_TO_DIAMETER:
-        return "CNC_MILLING", {}, set(), None
+        return "CNC_MILLING", {}, set(), None, []
     body_type = "CNC_LATHE" if len(owned) == aag.n else "CNC_LATHE_MILLING"
 
     def ext(cat):
@@ -300,4 +321,4 @@ def analyze(aag, meshes):
         "nvFeatures": profile.features() if profile is not None else
         {"segments": [], "nvSteps": [], "nvBores": [], "nvGrooves": []},
     }
-    return body_type, features, owned, profile
+    return body_type, features, owned, profile, obstructions(aag, loc, direction, cats)

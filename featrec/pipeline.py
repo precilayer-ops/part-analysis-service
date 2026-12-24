@@ -25,7 +25,7 @@ def inspect_body(solid):
     started = time.time()
     aag = AAG(solid)
     meshes = export.face_meshes(solid)
-    body_type, lathe_features, turned, profile = lathe.analyze(aag, meshes)
+    body_type, lathe_features, turned, profile, obstructions = lathe.analyze(aag, meshes)
     hole_list, used = holes.recognize(aag, turned)
     used |= turned
     chamfers, chamfer_faces = blends.recognize_chamfers(aag, used)
@@ -61,9 +61,8 @@ def inspect_body(solid):
         # "faces in no feature"); it is empty on most of its outputs.
         "unrecognized": [],
         "features": {k: features[k] for k in FEATURE_ORDER if k in features},
-        # Lathe obstructions are not computed (one reference body in 121 has
-        # any); the outline is empty in every SDK output.
-        "extras": {"latheObstructions": [], "outline": {"processingTime": 0, "contours": []}},
+        # (the outline is empty in every SDK output)
+        "extras": {"latheObstructions": obstructions, "outline": {"processingTime": 0, "contours": []}},
         "dfm": access,
         "naming": [],
     }, meshes

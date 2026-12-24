@@ -141,3 +141,14 @@ def test_sections_capped_on_large_bodies(monkeypatch):
     f = inspect_body(solid)[1]["features"]
     assert len(calls) in (2, 4)  # (twice more when the axis is turned round)
     assert f["nvFeatures"]["segments"]
+
+
+def test_lathe_obstructions():
+    # A rib along the side of a shaft: its walls meet the diameter in
+    # concave edges 10 mm long; the end faces are turned faces.
+    rib = BRepPrimAPI_MakeBox(gp_Pnt(20, -1, 0), 10, 2, 14).Shape()
+    res = body(BRepAlgoAPI_Fuse(cyl(0, 10, 50), rib).Shape())
+    assert res["type"] == "CNC_LATHE_MILLING"
+    (obstruction,) = res["extras"]["latheObstructions"]
+    assert obstruction["length"] == pytest.approx(10)
+    assert body(stepped_shaft_with_bore())["extras"]["latheObstructions"] == []

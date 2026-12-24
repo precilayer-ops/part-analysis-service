@@ -217,5 +217,10 @@ bodies of 1275 (axis direction and grooves on 2-3 mm milled pins), 433
 Written but empty: `unrecognized` (the SDK's rule for it is internal; empty
 matches it on 74 of 81 reference parts).
 
-Todo: inaccessible faces (2202; one reference body); `extras.latheObstructions`
-contents (one reference body).
+`extras.latheObstructions` (turned bodies): each cylinder or cone about the
+turning axis that a face that is not turned meets smoothly or in a concave
+corner (a milled feature cutting into it), with the length along the axis
+of the edges where they meet. As the image on all 123 reference bodies (one,
+433, has any: 9 faces, lengths exact).
+
+Todo: inaccessible faces (2202; one reference body).
