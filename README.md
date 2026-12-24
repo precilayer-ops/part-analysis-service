@@ -42,10 +42,10 @@ env file the old app's pm2 process used, which the service reads itself
 around values):
 
 ```bash
-docker build -t featrec:0.3.0 .   # the tag is service.VERSION
+docker build -t featrec:0.4.0 .   # the tag is service.VERSION
 docker run -d --name featrec-dev-ndcs --restart unless-stopped --network host -e PORT=3003 \
   -e ENV_FILE=/run/featrec.env -v /etc/featrec/dev-ndcs.env:/run/featrec.env:ro \
-  -e SLOTS_DIR=/slots -v /var/lib/featrec/slots:/slots featrec:0.3.0
+  -e SLOTS_DIR=/slots -v /var/lib/featrec/slots:/slots featrec:0.4.0
 ```
 
 Deployments do this through `deploy/deploy.sh`, from the CI workflow: see
