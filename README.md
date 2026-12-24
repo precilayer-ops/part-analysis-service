@@ -1,6 +1,8 @@
-# feature-recognition
+# part-analysis-service
 
-Our own CNC feature recognizer for STEP files, built on Open CASCADE (OCP).
+Our service for analysing parts from their CAD files, built on Open CASCADE
+(OCP). Today it recognizes CNC features and checks DFM in STEP files (the
+`featrec` package) and serves them to the frontend (the `service` package).
 It replaces the licensed Quaoar SDK image used by `8xp_ndcs_quaoar_app` and
 writes the same JSON structure that app reads
 (`parts[].bodies[].summary / features / semanticCodes / dfm`).
