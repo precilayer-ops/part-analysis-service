@@ -665,6 +665,22 @@ def _join_smooth(aag, groups):
     return list(merged.values())
 
 
+def _rim_rounds(aag, group, pocket, free):
+    """Outer rounds a pocket's faces run smoothly into, along one of its
+    axes, smooth all round (ending in blends, not at the part's faces): the
+    SDK cuts them with the pocket."""
+    axes = [gp_Vec(*c["axis"]) for c in pocket["configurations"] if c["axis"] is not None]
+    out = set()
+    for c in sorted({nb for f in group for nb in aag.neighbors(f)} & free):
+        if aag.kinds[c] != geom.CYLINDER or geom.is_internal(aag.face(c)):
+            continue
+        links = aag.neighbors(c)
+        if all(l.kind == SMOOTH for l in links.values()) and any(nb in group for nb in links) and any(
+                _parallel(aag, c, a) for a in axes):
+            out.add(c)
+    return out
+
+
 def _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped):
     """Faces a profile cut through the part (one axis, walls only) takes in
     from its rim, cut with its walls: chamfer strips running along its axis
@@ -741,6 +757,7 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             end_milling += [_end_milling_face(aag, f) for f in sorted(loose) if aag.kinds[f] == geom.PLANE]
             pocket = _pocket(aag, rays, group)
         taken = _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped)
+        taken |= _rim_rounds(aag, group, pocket, free)
         if taken:
             group |= taken
             owned |= taken
@@ -752,12 +769,14 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
     for f in sorted(cand - owned - blocked):
         if f in chamfer_faces and (_on_inner_loop(aag, f) or blends.uneven_in_chain(aag, f, chamfer_faces)):
             continue
-        concave = [link for link in aag.neighbors(f).values() if link.kind == CONCAVE]
+        concave = {nb: link for nb, link in aag.neighbors(f).items() if link.kind == CONCAVE}
         if aag.kinds[f] == geom.PLANE and not concave:
             free_flat.append(_free_flat(aag, rays, f, chamfer_faces))
-        elif aag.kinds[f] == geom.PLANE and f not in chamfer_faces and not any(_joins(l) for l in concave):
-            # Met inside only by bevels (the foot of a ramp): no pocket, but
-            # milled with the end of a tool.
+        elif aag.kinds[f] == geom.PLANE and f not in chamfer_faces and (
+                not any(_joins(l) for l in concave.values())
+                or concave.keys() <= chamfer_faces and blends.is_flare(aag, f)):
+            # Met inside only by bevels (the foot of a ramp), or a flare met
+            # inside only by chamfers: no pocket, but milled with the end of a tool.
             end_milling.append(_end_milling_face(aag, f))
         elif aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f)):
             side.append(_wall(aag, rays, f))

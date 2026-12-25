@@ -105,8 +105,9 @@ are not just fitted to the first set.
 5. Lathe `shafts` (79/81), bore threads, `maximumTurnedState` volume/contour.
 6. Chamfers (60/81 after the latest change) and `no_of_features` (59/81); now
    72/81 and 67/81, and 34/40 and 32/40 on 40 new parts. `no_of_features`
-   is now 113/121; the 8 misses are image quirks or one-offs with no rule to
-   tell them apart (listed in the README).
+   is now 114/121 (211/299 on 299 untuned parts); the misses on the 121
+   are image quirks or one-offs with no rule to tell them apart (listed in
+   the README).
 7. DFM min thickness / max clearance (limited by the image's licensed mesher)
    and edge accessibility.
 
@@ -120,8 +121,8 @@ figures per field, on all 121 reference parts, are in the README ("Status
 vs the `cnc-2025.2` image"), with what is left. DFM edge and vertex
 accessibility and warnings 2201 and 2203 match the image on every reference
 body, issue meshes included, and so does `extras.latheObstructions`. Not
-done: inaccessible faces (2202; one body, an invalid solid, with no rule to
-check). Bore threads need nothing: the
+done: inaccessible faces (2202: a reach test matches test parts but flags 61
+real bodies the image does not; see the README). Bore threads need nothing: the
 image's thread lists are empty on all 121 parts.
 
 ## 3. Side by side

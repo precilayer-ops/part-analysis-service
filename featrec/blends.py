@@ -22,7 +22,9 @@ PARALLEL_TOL = math.radians(0.5)
 SQUARE_TOL = math.radians(1.0)
 EVEN_TOL = math.radians(1.0)  # rail angles this close bevel evenly
 SQUAT = 1.5  # an even convex bevel shorter than this many widths is a flat, not a chamfer
+FACET = math.radians(3.0)  # a strip turning less than this at both rails is a facet of a curve
 SHALLOW = math.radians(30.0)
+FLARE_MIN = math.radians(5.0)  # a flare turns out at least this much (a drafted wall less)
 QUARTER_TOL = math.radians(1.0)
 # A corner lies on a chamfer's far side within this distance (mm).
 ON_TOL = 1e-4
@@ -207,12 +209,13 @@ def _line_direction(aag, link):
     return curve.Line().Direction()
 
 
-def _parallel_rails(aag, fid):
+def _parallel_rails(aag, fid, along=True):
     """For a plane bevelling a square corner unevenly (say 80 and 10
     degrees), whose longest sides may meet other faces: the two neighbors
     joined along parallel straight edges at sharp convex angles adding up to
     90 degrees, one of them shallow (the longest such pair), or None. (Even
-    45-degree pairs on the short ends are sides of chamfered outlines.)"""
+    45-degree pairs on the short ends are sides of chamfered outlines.)
+    along: the pair must run along the face, not across its ends."""
     sharp = [(nb, l, _line_direction(aag, l)) for nb, l in aag.neighbors(fid).items() if _sharp(l)]
     pairs = [((a, la), (b, lb)) for i, (a, la, da) in enumerate(sharp) for b, lb, db in sharp[i + 1:]
              if da is not None and db is not None and da.IsParallel(db, PARALLEL_TOL)
@@ -220,7 +223,7 @@ def _parallel_rails(aag, fid):
              and min(la.angle, lb.angle) < SHALLOW]
     # A bevel runs along its rails, not across the face's ends.
     length = _chamfer_size(aag.face(fid))[1]
-    pairs = [p for p in pairs if max(_shared(aag, l) for _, l in p) >= length / 2]
+    pairs = [p for p in pairs if not along or max(_shared(aag, l) for _, l in p) >= length / 2]
     if not pairs:
         return None
     return max(pairs, key=lambda p: _shared(aag, p[0][1]) + _shared(aag, p[1][1]))
@@ -240,10 +243,39 @@ def _ramp(aag, fid, rails):
             and all(CHAMFER_MIN_ANGLE <= l.angle <= CHAMFER_MAX_ANGLE for l in (a, b)))
 
 
+def is_flare(aag, fid):
+    """Whether the face is a drafted wall flaring out where a cut opens
+    (see _flare_rails)."""
+    return _flare_rails(aag, fid) is not None
+
+
+def _flare_rails(aag, fid):
+    """For a drafted wall flaring out where a cut opens (a plane bevelling a
+    square corner unevenly that stands in the cut, meeting a face in a
+    concave edge): its rails, else None."""
+    if aag.kinds[fid] != geom.PLANE or not any(l.kind == CONCAVE for l in aag.neighbors(fid).values()):
+        return None
+    rails = _parallel_rails(aag, fid, along=False)
+    if rails is None or min(l.angle for _, l in rails) < FLARE_MIN:
+        return None
+    return rails
+
+
 def _candidate(aag, fid, chained=()):
     """The face's size and rails as a chamfer, or None if it is none."""
     rails, uneven = _rails(aag, fid, chained), False
+    if len(rails) == 2 and all(l.kind == CONVEX and l.angle < FACET for _, l in rails):
+        return None
     if not (len(rails) == 2 and all(_sharp(l) for _, l in rails)) and not _ramp(aag, fid, rails):
+        flare = _flare_rails(aag, fid)
+        if flare is not None:
+            # As the SDK takes it: an unsized chamfer, or a wall of the cut
+            # (no chamfer) when a round at the cut's floor runs into it.
+            if any(aag.kinds[nb] == geom.CYLINDER for nb in aag.neighbors(fid)):
+                return None
+            width, length = _chamfer_size(aag.face(fid))
+            return {"width": width, "length": length, "rails": [], "sized": False,
+                    "sides": [nb for nb, _ in flare]}
         rails = _parallel_rails(aag, fid) if aag.kinds[fid] == geom.PLANE else None
         if rails is None:
             return None

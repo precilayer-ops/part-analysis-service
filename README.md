@@ -192,11 +192,25 @@ now match the image (45-degree steps are no shoulders).
 Lathe bores: outward-facing turned faces that meet nothing but bore walls
 (a dovetail groove inside a bore) count with the bore (513).
 
-Figures for these rules, all 121 parts against the previous commit:
+Flares: a drafted wall turning out at least 5 degrees where a cut opens
+(rails at 10 and 80 degrees, a concave edge to the cut) is an unsized
+chamfer outside the pocket, or a wall of the pocket when a round at the
+cut's floor runs into it; a flare met inside only by chamfers is end milled
+(1020, 1103, and 11 test parts built and run through the image). Facets: a
+strip turning less than 3 degrees at both rails is part of a faceted curve,
+not a chamfer (none of 449 such strips is a chamfer in the image; 140, 512).
+Rounds at a pocket's rim, smooth all round and along one of its axes, are
+cut with the pocket (242, 1411, 1395).
+
+On 299 parts the rules were never tuned on (300 random parts, two timed out
+in the image), `no_of_features` matches on 211 (70%); on the 121 tuned parts
+on 114.
+
+Figures for the earlier rules, all 121 parts against the commit before them:
 `no_of_features` 101 to 113, pockets with exact face sets 205 to 216 of 232.
-The 8 left: 1156 (slot walls as chamfers), 1211 (one floor end milled), 335
+The 7 left now: 1156 (slot walls as chamfers), 1211 (one floor end milled), 335
 (one outline across convex edges), 433 (sculpted freeform pockets on a lathe
-body), 842 (a bore in both a hole and a pocket), 1020 (drafted walls), 277 (a
+body), 842 (a bore in both a hole and a pocket), 277 (a
 tilted face the image keeps free; 55 like it are pocket walls) and 53 (a
 groove the image joins to one of two identical pockets).
 
@@ -234,9 +248,14 @@ image counts it); a corner is impossible when every edge at it is concave.
 Same values, ids and warnings as the image on all 123 reference bodies but
 one, and the same issue meshes (exact points on 1110 and 1170; on 1156 the
 image splits slightly curved edges into 2 segments where our mesh has 1).
-Not produced: inaccessible faces (2202 and "Face issues"), on one body of
-1275, an invalid solid, where the image's area (43 mm²) is not that of the
-faces it draws (110 mm²): one case gives no rule to check.
+Not produced: inaccessible faces (2202 and "Face issues"). A test of faces no
+ray along the part's axes (or its own hole axes and plane normals) can reach
+matches the image on test parts built for it (a blind T-slot, a sealed void,
+a groove in a bore, a lip over a pocket: same faces, areas within 0.3%), but
+on 420 real parts it flags 61 bodies the image does not (mostly bore and
+hole faces), and on bore grooves the image itself is not consistent (the
+walls only, the floor only, or all). Shipped as it is, it would mostly warn
+falsely.
 
 `semanticCodes.warnings`: the image warns of a thickness issue (2204) when
 some area is thinner than 0.5 mm and of a clearance issue (2205) when some is

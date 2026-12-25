@@ -3,11 +3,12 @@ import math
 
 import pytest
 from OCP.BRep import BRep_Tool
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                              BRepPrimAPI_MakePrism)
+from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
@@ -265,3 +266,67 @@ def test_bevel_between_two_slots_is_end_milling():
     f = features(BRepAlgoAPI_Cut(plate, stadium(20, 40, 20, 2, 6, 11)).Shape())
     assert sorted(len(p["faceIds"]) for p in f["prismaticMilling"]) == [4, 4]
     assert [e["area"] for e in f["endMilling"]] == [pytest.approx(20 * 2 * math.sqrt(2))] * 2
+
+
+def flared_slot(fillet):
+    """A slot along x open at the plate's +x end, its floor ramping down 10
+    degrees there and its walls flaring out 10 degrees towards the end (as
+    on 085DAP1020); with fillet, its walls are rounded at the floor."""
+    tan = math.tan(math.radians(10))
+    plate = BRepAlgoAPI_Cut(box(0, 0, -7, 100, 74, 13), box(11.3, 6.5, 0, 100, 61, 7)).Shape()
+    outline = BRepBuilderAPI_MakePolygon()  # the flared end, from x = 77.3
+    for x, y in ((77.3, 6.5), (77.3, 67.5), (101, 67.5 + 23.7 * tan), (101, 6.5 - 23.7 * tan)):
+        outline.Add(gp_Pnt(x, y, -3))
+    outline.Close()
+    flare = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(0, 0, 10)).Shape()
+    plate = BRepAlgoAPI_Cut(plate, BRepAlgoAPI_Common(flare, box(76, -20, 0, 40, 120, 7)).Shape()).Shape()
+    ramp = BRepBuilderAPI_MakePolygon()
+    for x, z in ((88.7, 0), (101, 0), (101, -12.3 * tan)):
+        ramp.Add(gp_Pnt(x, -20, z))
+    ramp.Close()
+    wedge = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(ramp.Wire()).Face(), gp_Vec(0, 120, 0)).Shape()
+    plate = BRepAlgoAPI_Cut(plate, BRepAlgoAPI_Common(wedge, flare).Shape()).Shape()
+    unify = ShapeUpgrade_UnifySameDomain(plate, True, True, False)
+    unify.Build()
+    plate = unify.Shape()
+    if fillet:
+        mk = BRepFilletAPI_MakeFillet(plate)
+        exp = TopExp_Explorer(plate, TopAbs_EDGE)
+        while exp.More():
+            edge = TopoDS.Edge_s(exp.Current())
+            a, b = (BRep_Tool.Pnt_s(v) for v in (TopExp.FirstVertex_s(edge), TopExp.LastVertex_s(edge)))
+            if (abs(a.Z()) < 1e-6 and abs(b.Z()) < 1e-6 and abs(a.Y() - b.Y()) < 1e-6
+                    and min(abs(a.Y() - 6.5), abs(a.Y() - 67.5)) < 1e-6 and min(a.X(), b.X()) > 11):
+                mk.Add(0.3, edge)
+            exp.Next()
+        plate = mk.Shape()
+    return plate
+
+
+def test_flares_at_an_open_end():
+    # As the SDK takes them: plain flares are unsized chamfers outside the
+    # pocket; where the walls are rounded at the floor they are pocket walls.
+    f = features(flared_slot(False))
+    unsized = [c["faceIds"][0] for c in f["chamferChains"] if c["totalLength"] is None]
+    assert len(unsized) == 2
+    (pocket,) = f["prismaticMilling"]
+    assert not set(unsized) & set(pocket["faceIds"])
+    f = features(flared_slot(True))
+    assert all(c["totalLength"] is not None for c in f["chamferChains"])  # the ramp only
+    (pocket,) = f["prismaticMilling"]
+    assert len(pocket["faceIds"]) == 8  # floor, end, two walls, two rounds, two flares
+
+
+def test_faceted_round_is_not_chamfers():
+    # A corner rounded by 45 flat strips (2 degrees each, as an exported mesh
+    # of an arc): the SDK takes none of the strips as chamfers.
+    outline = BRepBuilderAPI_MakePolygon()
+    outline.Add(gp_Pnt(0, 0, 0))
+    outline.Add(gp_Pnt(30, 0, 0))
+    for i in range(46):
+        a = math.radians(2 * i)
+        outline.Add(gp_Pnt(20 + 10 * math.cos(a), 10 + 10 * math.sin(a), 0))  # from (30, 10) to (20, 20)
+    outline.Add(gp_Pnt(0, 20, 0))
+    outline.Close()
+    plate = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(0, 0, 5)).Shape()
+    assert features(plate)["chamferChains"] == []
