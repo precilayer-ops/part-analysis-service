@@ -105,8 +105,8 @@ are not just fitted to the first set.
 5. Lathe `shafts` (79/81), bore threads, `maximumTurnedState` volume/contour.
 6. Chamfers (60/81 after the latest change) and `no_of_features` (59/81); now
    72/81 and 67/81, and 34/40 and 32/40 on 40 new parts. `no_of_features`
-   misses are now mostly chamfers the image lists that we report as free
-   flats (1156, 229, 949) and pocket grouping on 335 and 433.
+   is now 113/121; the 8 misses are image quirks or one-offs with no rule to
+   tell them apart (listed in the README).
 7. DFM min thickness / max clearance (limited by the image's licensed mesher)
    and edge accessibility.
 

@@ -3,8 +3,9 @@ import math
 
 import pytest
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeRevol
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt
 
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
@@ -94,6 +95,22 @@ def test_turning_groove_and_cross_hole():
     assert groove["volume"] == pytest.approx(math.pi * (10 ** 2 - 8 ** 2) * 5)
     assert (groove["minDiameter"], groove["maxDiameter"]) == pytest.approx((16, 20))
     assert f["nvFeatures"]["nvSteps"] == f["nvFeatures"]["nvBores"] == []
+
+
+def test_dovetail_groove_in_a_bore_counts_with_it():
+    # A tube (bore 20 mm) with a dovetail groove inside: the groove's two
+    # cones face away from the axis, but they meet nothing but bore walls,
+    # and the SDK counts them with the bore, not as turned tapers.
+    outline = BRepBuilderAPI_MakePolygon()
+    for r, x in ((10, 0), (20, 0), (20, 30), (10, 30), (10, 20), (14, 21), (14, 9), (10, 10)):
+        outline.Add(gp_Pnt(x, r, 0))
+    outline.Close()
+    profile = BRepBuilderAPI_MakeFace(outline.Wire()).Face()
+    tube = BRepPrimAPI_MakeRevol(profile, gp_Ax1(gp_Pnt(0, 0, 0), X)).Shape()
+    f = body(tube)["features"]
+    assert f["turnTapers"] == []
+    bored = {i for b in f["bores"] for k in ("boreDiameters", "boreTapers") for i in b[k]}
+    assert len(bored) == 5  # two bore walls, the groove floor and its two cones
 
 
 def test_turned_part_with_milled_flat():

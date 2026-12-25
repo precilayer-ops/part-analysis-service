@@ -216,6 +216,17 @@ def test_chamfer_width_across_its_ends():
     assert chain["totalLength"] == pytest.approx(math.hypot(40, 10), abs=1e-6)
 
 
+def test_squat_bevel_is_a_flat():
+    # A 45 degree bevel 3 mm deep on a 5 mm tall corner (4.24 wide, 5 long):
+    # too short for its width, the SDK lists it as a free flat, not a chamfer.
+    shape = box(10, 10, 5)
+    mk = BRepFilletAPI_MakeChamfer(shape)
+    mk.Add(3.0, next(e for e in all_edges(shape) if _is_z_edge(e)))
+    f = body(mk.Shape())["features"]
+    assert f["chamferChains"] == []
+    assert len(f["freeFlat"]) == 7 and not any(x["isChamfer"] for x in f["freeFlat"])
+
+
 def _is_z_edge(edge):
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     c = BRepAdaptor_Curve(edge)

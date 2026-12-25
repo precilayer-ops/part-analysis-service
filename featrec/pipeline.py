@@ -18,6 +18,18 @@ FEATURE_ORDER = (
     "bores", "holes", "threads", "filletChains", "chamferChains", "prismaticMilling",
     "concentricPockets", "shoulders", "freeFlat", "sideMilling", "endMilling",
     "milledFaces3Axes", "maximumTurnedState", "nvFeatures")
+# Keys under which a feature lists face ids.
+FACE_KEYS = {"faceId", "faceIds", "turnDiameters", "turnFaces", "turnTapers", "turnContours",
+             "boreDiameters", "boreFaces", "boreTapers", "boreContours"}
+
+
+def _listed_faces(doc, key=None):
+    """The face ids a features document lists."""
+    if isinstance(doc, dict):
+        return set().union(*(_listed_faces(v, k) for k, v in doc.items()))
+    if isinstance(doc, list):
+        return set().union(*(_listed_faces(v, key) for v in doc))
+    return {doc} if key in FACE_KEYS and isinstance(doc, int) else set()
 
 
 def inspect_body(solid):
@@ -30,7 +42,8 @@ def inspect_body(solid):
     used |= turned
     chamfers, chamfer_faces = blends.recognize_chamfers(aag, used)
     box = summary.bounding_box(solid)
-    milling_features, pocket_faces = milling.recognize(aag, box, used, chamfer_faces)
+    milling_features, pocket_faces = milling.recognize(aag, box, used, chamfer_faces,
+                                                       lathe_features.get("mainTurningAxis"))
     # Corner blends inside pockets belong to the pocket, not to a fillet chain.
     fillets, _ = blends.recognize_fillets(aag, used | pocket_faces)
     milled_faces = []
@@ -52,14 +65,15 @@ def inspect_body(solid):
     }
     if lathe_features:
         features["concentricPockets"] = []  # (empty on every reference lathe body)
+    # Faces in no feature (the milled-face list and the turned profile's
+    # segments are no features) that are not turned either.
+    listed = _listed_faces({k: v for k, v in features.items() if k not in ("milledFaces3Axes", "nvFeatures")})
     return profile, {
         "processingTime": round(time.time() - started, 3),
         "type": body_type,
         "semanticCodes": {"warnings": warnings},  # dropped when empty, as the SDK does
         "summary": summary.compute(solid, aag, box),
-        # Not computed: the SDK's rule for this list is internal (it is not
-        # "faces in no feature"); it is empty on most of its outputs.
-        "unrecognized": [],
+        "unrecognized": [f for f in sorted(aag.ids()) if f not in listed and f not in turned],
         "features": {k: features[k] for k in FEATURE_ORDER if k in features},
         # (the outline is empty in every SDK output)
         "extras": {"latheObstructions": obstructions, "outline": {"processingTime": 0, "contours": []}},

@@ -118,10 +118,10 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 | all 121 parts: `maximumTurnedState` volume, contour length and centre / the same for lathe bores | 22/27 / 18-19 of 22 | |
 | `features.filletChains` | 55/59 (+4) | 4/4 (+12) |
 | `features.chamferChains` (same faces) | 197 of 244 (+30) | 97 of 97 (+3) |
-| chamfer count / `no_of_features` as the app stores them | 35/41 / 36/41 | 37/40 / 31/40 |
+| chamfer count / `no_of_features` as the app stores them | 37/41 / 40/41 | 37/40 / 36/40 |
 | milling: bodies with same area total as the app computes it (pockets / free flat / side / end / shoulders) | 38, 42, 43, 40, 43 of 43 | 31, 38, 37, 38, 39 of 40 |
-| `prismaticMilling` pockets with exact face sets | 125/131 (+6 extra) | 55/69 (+20) |
-| pocket count as the app stores it (feeds `no_of_features`) | 43/43 | 36/40 |
+| `prismaticMilling` pockets with exact face sets | 128/131 (+3 extra) | 61/69 (+13) |
+| pocket count as the app stores it (feeds `no_of_features`) | 43/43 | 37/40 |
 | `nvFeatures`, all 81 parts: groove count as the app stores it / bodies with a `_turning.glb` | 77/81 / 22 of 22 | |
 | `nvFeatures` on the 22 lathe bodies: same cells and positions / total cell volume within 1% | 11/22 / 17/22 | |
 
@@ -137,18 +137,35 @@ all at chamfer angles (a chamfered outline, an octagon) only the narrow ones
 are chamfers: taken narrowest first, a face one chamfer bevels is not a
 chamfer itself (corner patches where chamfers meet bevel nothing). Checked
 afterwards on 40 new random parts: chamfer count 34/40 (28 with the earlier
-rule), `no_of_features` 33/40 (27), body type 40/40. Left: some chamfers the image does not
-report although they look the same as ones it does (1110, 1103), and dense
-parts (1156).
+rule), `no_of_features` 33/40 (27), body type 40/40. Also from the image's
+outputs: a narrow bevel between bevels it runs smoothly into is sized by its
+other two sides; a plane stepping down between two parallel planes at one
+chamfer angle (a ramp, met by no smooth edge) is a chamfer, and the plane at
+its foot is end milled; an even convex bevel shorter than 1.5 times its width
+is a free flat only; a bevel cone round a bore whose rim slots cut up (more
+than four neighbours) is reported as nothing; a chamfer bevelling unevenly
+in a chain is no free flat. Chamfers are listed as the image lists them:
+touching ones together, each group by its lowest face id (46 of 46 bodies).
+Left: drafted walls (10 and 80 degrees) the image takes as chamfers on 1020
+and as pocket walls on 1103 and 1110, with nothing to tell them apart, and
+slot walls on 1156 listed as unsized chamfers.
 
 Milling: faces joined by concave edges form pockets; a step of two planes
 is a shoulder when the tool reaches both faces and neither has another
 concave edge (else it is a pocket), end milling when only the floor is
 reachable (rays cast along each face normal). A cut through the part is
 machined along its through direction, plus a floor's normal only when the
-floor has walls on both sides (a channel, not an open step). Remaining gaps:
-through-profiles joined by convex edges and small outer rounds at notch
-ends.
+floor has walls on both sides (a channel, not an open step). Pocket axes
+are always principal (the image has no tilted one in 232): a tilted floor is
+end milled instead, and so is any face left in no configuration. A floor in
+a through cut counts when the cut's walls stand on it. A profile cut takes
+in the chamfer strips and outer rounds along its rim; pockets that run into
+each other smoothly are one; nearly flat edges (under 3 degrees) grow a
+pocket as smooth ones do. A shoulder side may be several coplanar planes,
+sized along its inner edge; a step faced by turning (its floor square to the
+turning axis) is not end milled. `unrecognized` lists the faces in no
+feature (`milledFaces3Axes` and `nvFeatures` not counted, turned faces
+excluded), as the image does on every milling body.
 
 Free flats: planes with no concave edge outside pockets, holes and turning.
 Two exceptions follow the image: a chamfer round an opening in a plane (a
@@ -171,6 +188,17 @@ a relief slot. A cut open at one end only is machined from that end. On the
 229 and 1156 now have the image's pocket count (11 and 46, all 46 exact on
 1156). On the 40 check parts nothing changed but two shoulder lists, which
 now match the image (45-degree steps are no shoulders).
+
+Lathe bores: outward-facing turned faces that meet nothing but bore walls
+(a dovetail groove inside a bore) count with the bore (513).
+
+Figures for these rules, all 121 parts against the previous commit:
+`no_of_features` 101 to 113, pockets with exact face sets 205 to 216 of 232.
+The 8 left: 1156 (slot walls as chamfers), 1211 (one floor end milled), 335
+(one outline across convex edges), 433 (sculpted freeform pockets on a lathe
+body), 842 (a bore in both a hole and a pocket), 1020 (drafted walls), 277 (a
+tilted face the image keeps free; 55 like it are pocket walls) and 53 (a
+groove the image joins to one of two identical pockets).
 
 `milledFaces3Axes` (not read by the app): every plane, cylinder and cone
 face outside holes, with its 3-axis milling axes, whether the tool reaches

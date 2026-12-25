@@ -40,6 +40,8 @@ ANG_TOL = 1e-3  # rad
 BOX_TOL = 1e-3  # mm
 AXES = (gp_Vec(1, 0, 0), gp_Vec(0, 1, 0), gp_Vec(0, 0, 1))
 BEVEL = (math.radians(30), math.radians(60))  # concave edge angles that do not join a pocket
+STRIP = 2  # a chamfer at least this many times longer than wide is a strip along its edge
+TANGENT = math.radians(3.0)  # an edge this nearly flat grows a pocket as a smooth one does
 REACH_GRID = 3  # sample points per face side for the reachability test
 REACH_GRID_MAX = 27  # finer grids (x3) are tried while no point lands inside the face
 REACH_START = 1e-3  # mm: rays start this far off the face
@@ -246,9 +248,9 @@ def _joins(link):
 
 def _pockets(aag, cand):
     """Connected groups of candidate faces joined by concave edges. A smooth
-    edge joins a face to the group only next to a face that is concave or
-    curved inwards: corner blends and the walls they round off join, outer
-    rounds between free flats do not."""
+    (or nearly flat) edge joins a face to the group only next to a face that
+    is concave or curved inwards: corner blends and the walls they round off
+    join, outer rounds between free flats do not."""
     seeds = {f for f in cand if _inside_curved(aag, f) or any(
         _joins(link) and nb in cand for nb, link in aag.neighbors(f).items())}
     groups, seen = [], set()
@@ -264,7 +266,7 @@ def _pockets(aag, cand):
             for nb, link in aag.neighbors(f).items():
                 if nb not in cand or nb in group:
                     continue
-                if _joins(link) or (link.kind == SMOOTH and _blends_in(aag, seeds, f, nb)):
+                if _joins(link) or (link.angle < TANGENT and _blends_in(aag, seeds, f, nb)):
                     stack.append(nb)
         seen |= group
         groups.append(group)
@@ -307,7 +309,14 @@ def _axis(aag, group):
     options = [face_normal(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
     options += [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in sorted(group)
                 if aag.kinds[f] == geom.CYLINDER]
+    options = [a for a in options if _principal(a)]
     return max(options, key=fits) if options else None
+
+
+def _principal(axis):
+    """Whether the direction is one of the part's axes (pockets are machined
+    only along x, y or z)."""
+    return max(abs(axis.X()), abs(axis.Y()), abs(axis.Z())) > 1 - ANG_TOL
 
 
 def _parallel(aag, fid, axis):
@@ -339,25 +348,34 @@ def _open_along(aag, rays, group, axis):
     return any(rays.side_axes(aag, f, [axis]) for f in sorted(group))
 
 
+def _cut_floor(aag, group, fid):
+    """Whether a floor in a cut through the part counts: the bottom of a
+    channel (walls on both sides) or of a step with a sharp inner corner,
+    not of a step rounded into its wall."""
+    walls = [f for f in group if aag.kinds[f] == geom.PLANE and _parallel(aag, f, face_normal(aag, fid))]
+    links = aag.neighbors(fid)
+    return len(walls) >= 2 or any(f in links and links[f].kind == CONCAVE for f in walls)
+
+
 def _axes(aag, rays, group):
-    """Tool axes the pocket is machined along. Floors (planes joined to the
-    rest by concave or smooth edges, reachable along their normal) are taken
-    largest first, each only if it adds faces no earlier axis covers; a cut
-    through the part is added last, again only if it covers something new."""
+    """Tool axes (of the part's x, y and z) the pocket is machined along.
+    Floors (planes joined to the rest by concave or smooth edges, reachable
+    along their normal) are taken largest first, each only if it adds faces
+    no earlier axis covers; a cut through the part is added last, again only
+    if it covers something new."""
     floors = sorted((f for f in group if aag.kinds[f] == geom.PLANE and any(
         link.kind in (CONCAVE, SMOOTH) and nb in group for nb, link in aag.neighbors(f).items())),
         key=lambda f: -geom.face_area(aag.face(f)))
-    options = [face_normal(aag, f) for f in floors if rays.reachable(aag, f, face_normal(aag, f))]
+    floors = [f for f in floors if _principal(face_normal(aag, f)) and rays.reachable(aag, f, face_normal(aag, f))]
     through = _through_axis(aag, group)
+    if through is not None and not _principal(through):
+        through = None
     if through is not None and not _open_along(aag, rays, group, through) and _open_along(
             aag, rays, group, through.Reversed()):
         through = through.Reversed()  # a cut open at one end only is machined from that end
     if through is not None:
-        # In a cut through the part, a floor counts only as the bottom of a
-        # channel (walls on both sides), not of an open step.
-        options = [a for a in options if sum(
-            1 for f in group if aag.kinds[f] == geom.PLANE and _parallel(aag, f, a)) >= 2]
-        options.append(through)
+        floors = [f for f in floors if _cut_floor(aag, group, f)]
+    options = [face_normal(aag, f) for f in floors] + ([through] if through is not None else [])
     axes, covered = [], set()
     for axis in options:
         faces = {f for f in group if _parallel(aag, f, axis) or (
@@ -455,8 +473,16 @@ def _free_flat(aag, rays, fid, chamfer_faces):
             "uLength": u_hi - u_lo, "vLength": v_hi - v_lo}
 
 
-def _shoulder_side(aag, fid):
-    return {"normalAxis": json_dir(face_normal(aag, fid)), "faces": [_flat_face(aag, fid)]}
+def _shoulder_side(aag, faces, along):
+    """One side of a shoulder: its normal, and its faces measured along the
+    shoulder's inner edge and across it."""
+    normal = face_normal(aag, faces[0])
+    across = normal.Crossed(along).Normalized()
+    items = []
+    for f in faces:
+        (lo, hi), (lo2, hi2) = _extent(aag, f, along), _extent(aag, f, across)
+        items.append({"faceId": f, "area": geom.face_area(aag.face(f)), "maxLength": hi - lo, "maxWidth": hi2 - lo2})
+    return {"normalAxis": json_dir(normal), "faces": items}
 
 
 def _wall(aag, rays, fid, axis=None):
@@ -508,16 +534,34 @@ def _wall(aag, rays, fid, axis=None):
             "accessibleSideMillingAxes": [json_dir(a) for a in rays.side_axes(aag, fid, axes)]}
 
 
-def _is_step(aag, group):
-    """Two planes meeting in a concave edge, with no other concave edge (a
-    floor bounded by more walls, even of holes or chamfers, is a pocket)."""
-    if len(group) != 2:
-        return False
-    a, b = sorted(group)
-    link = aag.neighbors(a).get(b)
-    return (aag.kinds[a] == aag.kinds[b] == geom.PLANE
-            and link is not None and link.kind == CONCAVE
-            and all(sum(lk.kind == CONCAVE for lk in aag.neighbors(f).values()) == 1 for f in (a, b)))
+def _coplanar(aag, a, b):
+    pa, pb = (BRepAdaptor_Surface(aag.face(f)).Plane() for f in (a, b))
+    offset = gp_Vec(pa.Location(), pb.Location()).Dot(face_normal(aag, a))
+    return face_normal(aag, a).Dot(face_normal(aag, b)) > 1 - ANG_TOL and abs(offset) < BOX_TOL
+
+
+def _step_sides(aag, group):
+    """The two sides of a step, each the faces of one plane (a wall cut
+    through by holes is several), every concave edge running between them;
+    None for any other group (a floor bounded by more walls, even of holes
+    or chamfers, is a pocket)."""
+    if any(aag.kinds[f] != geom.PLANE for f in group):
+        return None
+    sides = []
+    for f in sorted(group):
+        side = next((s for s in sides if _coplanar(aag, s[0], f)), None)
+        if side is None:
+            sides.append([f])
+        else:
+            side.append(f)
+    if len(sides) != 2:
+        return None
+    for side, other in (sides, sides[::-1]):
+        for f in side:
+            inside = [nb for nb, link in aag.neighbors(f).items() if link.kind == CONCAVE]
+            if not inside or any(nb not in other for nb in inside):
+                return None
+    return sides
 
 
 def _on_inner_loop(aag, fid):
@@ -598,44 +642,123 @@ def _join_across_bores(aag, groups):
     return groups
 
 
-def recognize(aag, box, exclude, chamfer_faces):
+def _join_smooth(aag, groups):
+    """Pockets that run into each other smoothly (an outer round turning
+    into the next wall of one outline) are one."""
+    root = list(range(len(groups)))
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+
+    index = {f: i for i, g in enumerate(groups) for f in g}
+    for i, g in enumerate(groups):
+        for f in sorted(g):
+            for nb, link in aag.neighbors(f).items():
+                if nb in index and link.angle < TANGENT and link.kind != CONCAVE:
+                    root[find(index[nb])] = find(i)
+    merged = {}
+    for i, g in enumerate(groups):
+        merged.setdefault(find(i), set()).update(g)
+    return list(merged.values())
+
+
+def _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped):
+    """Faces a profile cut through the part (one axis, walls only) takes in
+    from its rim, cut with its walls: chamfer strips running along its axis
+    from one of its walls, and outer rounds along it that one of its walls
+    runs smoothly into; every other side of them on the stock or a pocket."""
+    configs = pocket["configurations"]
+    if len(configs) != 1 or configs[0]["bottomFaces"] or configs[0]["axis"] is None:
+        return set()
+    axis = gp_Vec(*configs[0]["axis"])
+    out = set()
+    for c in sorted({nb for f in group for nb in aag.neighbors(f)} & free):
+        links = aag.neighbors(c)
+        if not _parallel(aag, c, axis) or not all(nb in grouped or nb in stock for nb in links):
+            continue
+        if c in chamfer_faces and aag.kinds[c] == geom.PLANE:
+            rails, width, length = blends.runs_between(aag, c)
+            if length >= STRIP * width and any(r in group for r in rails):
+                out.add(c)
+        elif aag.kinds[c] == geom.CYLINDER and not geom.is_internal(aag.face(c)) and any(
+                nb in group and link.kind == SMOOTH for nb, link in links.items()):
+            out.add(c)
+    return out
+
+
+def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
     """Returns (features dict, faces owned by pockets and shoulders).
-    `exclude` are faces already owned by holes and turning. A chamfer joins a
-    pocket only at a narrow slit's mouth; otherwise it is reported as a free
-    flat when planar, unless it rims an opening in a plane."""
+    `exclude` are faces already owned by holes and turning; `turning_axis`
+    is the main turning axis of a turned body. A chamfer joins a
+    pocket at a narrow slit's mouth or along a profile cut through the part
+    (see _profile_edges); otherwise it is reported as a free
+    flat when planar, unless it rims an opening in a plane or bevels unevenly
+    in a chain."""
     cand = {f for f in aag.ids() if f not in exclude}
     stock = {f for f in cand if aag.kinds[f] == geom.PLANE and _on_box(aag, f, box)}
     groups = _pockets(aag, cand - stock - chamfer_faces)
     rays = Rays(aag)
     blocked = _join_blocked_flats(aag, rays, groups, cand, stock, chamfer_faces)
     groups = _join_across_bores(aag, groups)
+    groups = _join_smooth(aag, groups)
+    grouped = set().union(*groups)
+    free = cand - stock - grouped
     pockets, shoulders, end_milling, owned = [], [], [], set()
     for group in groups:
         owned |= group
         if _is_bevel(aag, group):
             end_milling += [_end_milling_face(aag, f) for f in sorted(group) if aag.kinds[f] == geom.PLANE]
             continue
-        if _is_step(aag, group):
-            # Two planes in one concave edge: a shoulder when the tool reaches
-            # both, end milling of the floor when the wall is blocked.
-            reach = [f for f in sorted(group) if rays.reachable(aag, f, face_normal(aag, f))]
+        sides = _step_sides(aag, group)
+        if sides is not None:
+            # A step: a shoulder when the tool reaches both sides, end milling
+            # of the floor when the wall is blocked (unless the floor faces
+            # along the turning axis: it is faced on the lathe).
+            reach = [side for side in sides if all(rays.reachable(aag, f, face_normal(aag, f)) for f in side)]
             if len(reach) == 2:
-                primary, secondary = sorted(group, key=lambda f: -geom.face_area(aag.face(f)))
-                shoulders.append({"primary": _shoulder_side(aag, primary),
-                                  "secondary": _shoulder_side(aag, secondary)})
+                primary, secondary = sorted(sides, key=lambda side: -sum(geom.face_area(aag.face(f)) for f in side))
+                edge = next(aag.edge(aag.neighbors(p)[q].edges[0]) for p in primary for q in secondary
+                            if q in aag.neighbors(p))
+                c = BRepAdaptor_Curve(edge)
+                along = gp_Vec(c.Value(c.FirstParameter()), c.Value(c.LastParameter())).Normalized()
+                shoulders.append({"primary": _shoulder_side(aag, primary, along),
+                                  "secondary": _shoulder_side(aag, secondary, along)})
                 continue
             if len(reach) == 1:
-                end_milling.append(_end_milling_face(aag, reach[0]))
+                floor = reach[0]
+                if turning_axis is None or abs(abs(face_normal(aag, floor[0]).Dot(gp_Vec(*turning_axis))) - 1) > ANG_TOL:
+                    end_milling += [_end_milling_face(aag, f) for f in floor]
                 continue
-        pockets.append(_pocket(aag, rays, group))
+        pocket = _pocket(aag, rays, group)
+        loose = group - {f for c in pocket["configurations"] for f in c["faceIds"]}
+        if loose:
+            # Faces no axis machines (a floor tilted off the part's axes)
+            # leave the pocket: end milled when planar.
+            group -= loose
+            end_milling += [_end_milling_face(aag, f) for f in sorted(loose) if aag.kinds[f] == geom.PLANE]
+            pocket = _pocket(aag, rays, group)
+        taken = _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped)
+        if taken:
+            group |= taken
+            owned |= taken
+            free -= taken
+            pocket = _pocket(aag, rays, group)
+        pockets.append(pocket)
 
     free_flat, side = [], []
     for f in sorted(cand - owned - blocked):
-        if f in chamfer_faces and _on_inner_loop(aag, f):
+        if f in chamfer_faces and (_on_inner_loop(aag, f) or blends.uneven_in_chain(aag, f, chamfer_faces)):
             continue
-        if aag.kinds[f] == geom.PLANE and not any(
-                link.kind == CONCAVE for link in aag.neighbors(f).values()):
+        concave = [link for link in aag.neighbors(f).values() if link.kind == CONCAVE]
+        if aag.kinds[f] == geom.PLANE and not concave:
             free_flat.append(_free_flat(aag, rays, f, chamfer_faces))
+        elif aag.kinds[f] == geom.PLANE and f not in chamfer_faces and not any(_joins(l) for l in concave):
+            # Met inside only by bevels (the foot of a ramp): no pocket, but
+            # milled with the end of a tool.
+            end_milling.append(_end_milling_face(aag, f))
         elif aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f)):
             side.append(_wall(aag, rays, f))
     return {
