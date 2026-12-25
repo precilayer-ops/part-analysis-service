@@ -1,9 +1,12 @@
 """The deployment's settings: the old app's env values plus the service's own.
 
 Values come from the environment; ENV_FILE may name a dotenv file (the old
-app's .env.<environment>) whose values fill in what the environment lacks."""
+app's .env.<environment>) whose values fill in what the environment lacks.
+That includes the AWS keys the old app read from it (AWS_ACCESS_KEY_ID,
+AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN); without them S3 uses the host's
+role."""
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 REQUIRED = ("DB_URL", "AWS_REGION", "AWS_S3_QUOTATION_FILES_BUCKET_NAME", "AWS_S3_QUAOAR_BUCKET_NAME")
 
@@ -26,6 +29,9 @@ class Settings:
     large_file_mb: float = 30  # larger uploads take every host slot
     jobs_dir: str = "/tmp/featrec-jobs"
     status_wait: float = 20    # seconds check-status waits for a running job
+    aws_access_key_id: str | None = field(default=None, repr=False)
+    aws_secret_access_key: str | None = field(default=None, repr=False)
+    aws_session_token: str | None = field(default=None, repr=False)
 
 
 def _read_env_file(path):
@@ -56,7 +62,7 @@ def load(environ=None):
                              ("WORKER_MEMORY_MB", int), ("HOST_SLOTS", int), ("LARGE_FILE_MB", float),
                              ("STATUS_WAIT", float))}
     extra = {k.lower(): t(env[k]) for k, t in num.items() if env.get(k)}
-    for k in ("SLOTS_DIR", "JOBS_DIR"):
+    for k in ("SLOTS_DIR", "JOBS_DIR", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         if env.get(k):
             extra[k.lower()] = env[k]
     return Settings(db_url=env["DB_URL"], region=env["AWS_REGION"],

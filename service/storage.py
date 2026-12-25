@@ -31,7 +31,9 @@ def _stamp(fmt):
 class Storage:
     def __init__(self, settings, client=None):
         self.s = settings
-        self.s3 = client or boto3.client("s3", region_name=settings.region)
+        self.s3 = client or boto3.client(
+            "s3", region_name=settings.region, aws_access_key_id=settings.aws_access_key_id,
+            aws_secret_access_key=settings.aws_secret_access_key, aws_session_token=settings.aws_session_token)
 
     def _url(self, bucket, key, encode):
         if encode:  # what @aws-sdk/lib-storage reported for uploads

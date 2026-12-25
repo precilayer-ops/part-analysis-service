@@ -14,7 +14,7 @@ from pymongo import MongoClient
 from pymongo.errors import ServerSelectionTimeoutError
 from starlette.testclient import TestClient
 
-from service import VERSION, records
+from service import VERSION, records, settings
 from service.app import create_app
 from service.jobs import Jobs
 from service.runner import Runner
@@ -111,3 +111,16 @@ def test_requests_the_app_rejects(service):
     assert r.status_code == 404 and r.json() == {"success": False, "message": "Job not found"}
     assert client.get("/hello").json() == {"message": "Quaoar microservice is running"}
     assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_s3_uses_the_aws_keys_of_the_env_file(tmp_path):
+    # The old app read them from its env file (fromEnv after dotenv); the
+    # container gets only ENV_FILE, so they must reach the S3 client from it.
+    env_file = tmp_path / ".env.development"
+    env_file.write_text("DB_URL=mongodb://db\nAWS_REGION=ap-south-1\nAWS_S3_QUOTATION_FILES_BUCKET_NAME=q\n"
+                        "AWS_S3_QUAOAR_BUCKET_NAME=o\nAWS_ACCESS_KEY_ID=AKIAEXAMPLE\n"
+                        "AWS_SECRET_ACCESS_KEY='secret-example'\n")
+    s = settings.load({"ENV_FILE": str(env_file)})
+    assert "secret-example" not in repr(s)
+    credentials = Storage(s).s3._request_signer._credentials
+    assert (credentials.access_key, credentials.secret_key) == ("AKIAEXAMPLE", "secret-example")
