@@ -371,6 +371,20 @@ def _shade(normals):
 
 
 
+def placed(meshes, lines, trsf):
+    """A body's face meshes and edge lines moved by trsf (a gp_Trsf), where
+    the assembly puts it."""
+    m = np.array([[trsf.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
+    rot, move = m[:, :3], m[:, 3]
+
+    def normals(n):
+        n = n @ rot.T
+        return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+    return ([(p @ rot.T + move, normals(n), t) for p, n, t in meshes],
+            {k: v @ rot.T + move for k, v in lines.items()})
+
+
 def render_png(path, bodies):
     """Isometric gray snapshot of the bodies ([(face_meshes, edge_lines)]),
     face boundaries drawn as thin lines."""

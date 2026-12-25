@@ -6,6 +6,11 @@ Our service for analysing parts from their CAD files, built on Open CASCADE
 It replaces the licensed Quaoar SDK image used by `8xp_ndcs_quaoar_app` and
 writes the same JSON structure that app reads
 (`parts[].bodies[].summary / features / semanticCodes / dfm`).
+As the SDK does, an assembly gives one part per distinct component (in its
+own frame; `numOccurrences` counts its uses, and the snapshot shows every use
+in place), so the app sees more than one part and flags the file as an
+assembly. The SDK lists the components in its own order, which we do not
+reproduce: ours follow the assembly tree.
 
 ## Run
 

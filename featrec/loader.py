@@ -4,11 +4,12 @@ import re
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPCAFControl import STEPCAFControl_Reader
 from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
-from OCP.TDF import TDF_LabelSequence, TDF_Tool
+from OCP.TDF import TDF_Label, TDF_LabelSequence, TDF_Tool
 from OCP.TDataStd import TDataStd_Name
 from OCP.TDocStd import TDocStd_Document
 from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
+from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 from OCP.XCAFDoc import XCAFDoc_DocumentTool
 from OCP.ShapeFix import ShapeFix_Solid
@@ -67,24 +68,39 @@ def extract_solids(shape):
     return solids
 
 
+def _sequence(seq):
+    return [seq.Value(i) for i in range(1, seq.Length() + 1)]
+
+
 def read_step(path):
-    """Returns a list of parts: {"id", "name", "shape", "solids"}."""
+    """Returns a list of parts: {"id", "name", "solids", "placements"}. An
+    assembly gives one part per distinct component, its solids in the
+    component's own frame, with a gp_Trsf placing each use of it."""
     doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
     reader = STEPCAFControl_Reader()
     reader.SetNameMode(True)
     if reader.ReadFile(path) != IFSelect_RetDone or not reader.Transfer(doc):
         raise ValueError(f"Unrecognized file format: {path}")
     tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    parts = {}
+
+    def add(label, place):
+        if tool.IsAssembly_s(label):
+            components = TDF_LabelSequence()
+            tool.GetComponents_s(label, components, False)
+            for component in _sequence(components):
+                referred = TDF_Label()
+                tool.GetReferredShape_s(component, referred)
+                add(referred, place.Multiplied(tool.GetLocation_s(component)))
+            return
+        entry = _entry(label)
+        if entry not in parts:
+            parts[entry] = {"id": entry, "name": _label_name(label),
+                            "solids": extract_solids(tool.GetShape_s(label)), "placements": []}
+        parts[entry]["placements"].append(place.Transformation())
+
     labels = TDF_LabelSequence()
     tool.GetFreeShapes(labels)
-    parts = []
-    for i in range(1, labels.Length() + 1):
-        label = labels.Value(i)
-        shape = tool.GetShape_s(label)
-        parts.append({
-            "id": _entry(label),
-            "name": _label_name(label),
-            "shape": shape,
-            "solids": extract_solids(shape),
-        })
-    return parts
+    for label in _sequence(labels):
+        add(label, TopLoc_Location())
+    return list(parts.values())

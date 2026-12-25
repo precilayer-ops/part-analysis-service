@@ -112,7 +112,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
                 del body["semanticCodes"]
             if out_stem and (image or gltf or gltf_colors):
                 lines = export.edge_lines(solid)
-                snapshot.append((meshes, lines))
+                snapshot += [export.placed(meshes, lines, trsf) for trsf in part["placements"]]
                 stem = export.body_file_stem(out_stem, part["id"], index)
                 if gltf:
                     export.write_glb(f"{stem}.glb", meshes, "SOLID")
@@ -126,7 +126,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
         doc["parts"].append({
             "id": part["id"],
             "name": part["name"],
-            "numOccurrences": 1,
+            "numOccurrences": len(part["placements"]),
             "bodies": bodies,
         })
     if out_stem and image:
