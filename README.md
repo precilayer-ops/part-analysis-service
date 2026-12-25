@@ -200,11 +200,22 @@ cut's floor runs into it; a flare met inside only by chamfers is end milled
 strip turning less than 3 degrees at both rails is part of a faceted curve,
 not a chamfer (none of 449 such strips is a chamfer in the image; 140, 512).
 Rounds at a pocket's rim, smooth all round and along one of its axes, are
-cut with the pocket (242, 1411, 1395).
+cut with the pocket (242, 1411, 1395). Planes meeting nearly flat (under 3
+degrees, the facets of a faceted wall) always join one pocket (140's eight
+100-facet cuts). A pocket that would be one arc wall with no floor (a half
+hole through the side) is side milling (985, 1153, 554, and a test part run
+through the image).
 
 On 299 parts the rules were never tuned on (300 random parts, two timed out
-in the image), `no_of_features` matches on 211 (70%); on the 121 tuned parts
-on 114.
+in the image), `no_of_features` matches on 211 (70%) and the pocket count on
+251; on the 121 tuned parts on 114 and 117.
+
+Where pockets still differ, the image builds one pocket per group of floors:
+a wall can belong to two pockets (1258), and a pocket sunk into another's
+floor stays apart even when their walls run into each other smoothly (1378).
+Ours is one pocket per connected group of faces. The image is also not
+consistent on faceted walls: it recognizes 140's, but leaves 474's and a
+faceted test part unrecognized.
 
 Figures for the earlier rules, all 121 parts against the commit before them:
 `no_of_features` 101 to 113, pockets with exact face sets 205 to 216 of 232.

@@ -330,3 +330,12 @@ def test_faceted_round_is_not_chamfers():
     outline.Close()
     plate = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(0, 0, 5)).Shape()
     assert features(plate)["chamferChains"] == []
+
+
+def test_half_hole_through_the_side_is_side_milling():
+    # A concave arc wall right through a block with no floor (as the image
+    # takes it on a test part and on 085DAP985): side milling, no pocket.
+    cyl = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(15, 0, -1), gp_Dir(0, 0, 1)), 5, 12).Shape()
+    f = features(BRepAlgoAPI_Cut(box(0, 0, 0, 30, 20, 10), cyl).Shape())
+    assert f["prismaticMilling"] == []
+    assert len(f["sideMilling"]) == 1

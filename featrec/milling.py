@@ -250,7 +250,8 @@ def _pockets(aag, cand):
     """Connected groups of candidate faces joined by concave edges. A smooth
     (or nearly flat) edge joins a face to the group only next to a face that
     is concave or curved inwards: corner blends and the walls they round off
-    join, outer rounds between free flats do not."""
+    join, outer rounds between free flats do not. Planes meeting nearly flat
+    (facets of one faceted wall) always join."""
     seeds = {f for f in cand if _inside_curved(aag, f) or any(
         _joins(link) and nb in cand for nb, link in aag.neighbors(f).items())}
     groups, seen = [], set()
@@ -266,7 +267,8 @@ def _pockets(aag, cand):
             for nb, link in aag.neighbors(f).items():
                 if nb not in cand or nb in group:
                     continue
-                if _joins(link) or (link.angle < TANGENT and _blends_in(aag, seeds, f, nb)):
+                if _joins(link) or (link.angle < TANGENT and (
+                        _blends_in(aag, seeds, f, nb) or aag.kinds[f] == aag.kinds[nb] == geom.PLANE)):
                     stack.append(nb)
         seen |= group
         groups.append(group)
@@ -722,7 +724,7 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
     groups = _join_smooth(aag, groups)
     grouped = set().union(*groups)
     free = cand - stock - grouped
-    pockets, shoulders, end_milling, owned = [], [], [], set()
+    pockets, shoulders, end_milling, side_walls, owned = [], [], [], [], set()
     for group in groups:
         owned |= group
         if _is_bevel(aag, group):
@@ -763,6 +765,12 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             owned |= taken
             free -= taken
             pocket = _pocket(aag, rays, group)
+        if len(group) == 1 and aag.kinds[next(iter(group))] == geom.CYLINDER and not any(
+                c["bottomFaces"] for c in pocket["configurations"]):
+            # A lone arc wall with no floor (a half hole through the side):
+            # milled with the side of a tool, not a pocket.
+            side_walls.append(_wall(aag, rays, next(iter(group))))
+            continue
         pockets.append(pocket)
 
     free_flat, side = [], []
@@ -783,7 +791,7 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
     return {
         "prismaticMilling": pockets,
         "freeFlat": free_flat,
-        "sideMilling": side,
+        "sideMilling": sorted(side + side_walls, key=lambda w: w["faceId"]),
         "endMilling": end_milling,
         "shoulders": shoulders,
     }, owned
