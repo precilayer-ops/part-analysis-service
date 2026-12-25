@@ -38,8 +38,9 @@ the host in to the registry for that run only.
 
 ## Host setup (once per host)
 
-Copy `deploy/setup-host.sh` to the host and run it with each of the host's
-deployments and its old env file (table above):
+Copy `deploy/setup-host.sh` to the host and run it once with all of the
+host's deployments and their old env files (table above): the host's memory
+is shared out among the deployments named.
 
 ```bash
 sudo bash setup-host.sh \
@@ -54,10 +55,21 @@ The script:
 - writes `/etc/featrec/<deployment>.env` (mode 600), adding `WORKERS=1`,
   `MIN_WORKERS` (1 for `prod-*`: a warm worker, ~110 MB; else 0),
   `HOST_SLOTS` (the CPU count; set `HOST_SLOTS=<n>` before `sudo` to choose),
-  the container's hard limits `CONTAINER_MEMORY` (2560 MB for `prod-*`, else
-  2048 MB; set `PROD_MEMORY_MB` / `DEV_MEMORY_MB` to choose) and
-  `CONTAINER_CPUS` (the CPU count less half a CPU), and `WORKER_MEMORY_MB`
-  512 MB below the container's limit.
+  the container's hard limits `CONTAINER_MEMORY` and `CONTAINER_CPUS` (the
+  CPU count less half a CPU), and `WORKER_MEMORY_MB` 256 MB below the
+  container's limit.
+
+The memory limits come from the host itself. The service's share is half the
+host's memory (set `SERVICE_MEMORY_MB=<n>` before `sudo` to choose). Each
+deployment gets 768 MB of it, and the rest is shared out with a `prod-*`
+deployment counting twice. If the share cannot give every deployment 768 MB,
+the script stops and writes nothing. For a prod and a dev deployment:
+
+| Host | Service's share | prod limit / worker | dev limit / worker |
+|---|---|---|---|
+| 2 GB | 1 GB | refused (prod alone: 1024 / 768 MB) | |
+| 4 GB | 2 GB | 1109 / 853 MB | 938 / 682 MB |
+| 8 GB | 3.9 GB | 2356 / 2100 MB | 1562 / 1306 MB |
 
 ### Keeping the host up
 
@@ -68,12 +80,12 @@ memory (swap included, so it never pushes the host into swap), its CPUs, at
 most 512 processes, and first in line for the kernel's out-of-memory killer,
 ahead of the host's own services. Logs are capped at 5 × 20 MB per container.
 
-Size the memory limits so that all containers on a host together fit in the
-memory the host has free with its other services running (`free -m`,
-"available"). The defaults fit a prod and a dev deployment (4.5 GB) on an
-8 GB host with about 5 GB available. A file needing more than its worker's
-limit fails with a clear message (on the defaults, STEP files above roughly
-65 MB on prod and 50 MB on dev).
+All containers together never get more than the service's share. Check that
+the share fits in what the host has free with its other services running
+(`free -m`, "available"); if not, set `SERVICE_MEMORY_MB` lower. A file
+needing more than its worker's limit fails with a clear message: large STEP
+files need about 30 times their size, so on an 8 GB host files above roughly
+70 MB fail on prod and 40 MB on dev (most uploads are under 1.3 MB).
 
 The other settings are in [`service/settings.py`](../service/settings.py).
 
