@@ -667,6 +667,20 @@ def _join_smooth(aag, groups):
     return list(merged.values())
 
 
+def _cross_rounds(aag, rays, groups):
+    """Outer rounds of a pocket lying across every axis it is machined along
+    (rounding the edge of its rim): fillets, not pocket faces."""
+    out = set()
+    for group in groups:
+        rounds = [f for f in group if aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f))]
+        if not rounds:
+            continue
+        axes = _axes(aag, rays, group)
+        out |= {f for f in rounds if axes and all(
+            abs(gp_Vec(geom.axis_of(aag.face(f))[1]).Dot(a)) < ANG_TOL for a in axes)}
+    return out
+
+
 def _rim_rounds(aag, group, pocket, free):
     """Outer rounds a pocket's faces run smoothly into, along one of its
     axes, smooth all round (ending in blends, not at the part's faces): the
@@ -715,13 +729,25 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
     (see _profile_edges); otherwise it is reported as a free
     flat when planar, unless it rims an opening in a plane or bevels unevenly
     in a chain."""
-    cand = {f for f in aag.ids() if f not in exclude}
+    # A convex corner blend (a torus rounding an outer corner) is a fillet,
+    # never a pocket face, so it does not join the pockets it touches.
+    cand = {f for f in aag.ids() if f not in exclude
+            and not (aag.kinds[f] == geom.TORUS and blends.convex(aag.face(f)))}
     stock = {f for f in cand if aag.kinds[f] == geom.PLANE and _on_box(aag, f, box)}
-    groups = _pockets(aag, cand - stock - chamfer_faces)
     rays = Rays(aag)
-    blocked = _join_blocked_flats(aag, rays, groups, cand, stock, chamfer_faces)
-    groups = _join_across_bores(aag, groups)
-    groups = _join_smooth(aag, groups)
+
+    def grouping(faces):
+        groups = _pockets(aag, faces - stock - chamfer_faces)
+        blocked = _join_blocked_flats(aag, rays, groups, faces, stock, chamfer_faces)
+        groups = _join_across_bores(aag, groups)
+        return _join_smooth(aag, groups), blocked
+
+    groups, blocked = grouping(cand)
+    rim_fillets = _cross_rounds(aag, rays, groups)
+    if rim_fillets:
+        # Without them the pockets they joined fall apart.
+        cand -= rim_fillets
+        groups, blocked = grouping(cand)
     grouped = set().union(*groups)
     free = cand - stock - grouped
     pockets, shoulders, end_milling, side_walls, owned = [], [], [], [], set()

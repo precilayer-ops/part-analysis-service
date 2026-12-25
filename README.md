@@ -206,11 +206,16 @@ cut with the pocket (242, 1411, 1395). Planes meeting nearly flat (under 3
 degrees, the facets of a faceted wall) always join one pocket (140's eight
 100-facet cuts). A pocket that would be one arc wall with no floor (a half
 hole through the side) is side milling (985, 1153, 554, and a test part run
-through the image).
+through the image). Outer rounds are never pocket faces when they lie across
+every axis the pocket is cut along (a groove floor rounding off into the
+part's end, 127: 36 of 36 such rounds are fillets in the image), nor when
+they are corner blends (tori: 49 of 52 are fillets in the image); without
+them, pockets they joined fall apart.
 
 On 299 parts the rules were never tuned on (300 random parts, two timed out
-in the image), `no_of_features` matches on 211 (70%) and the pocket count on
-251; on the 121 tuned parts on 114 and 117.
+in the image), `no_of_features` matches on 213 (71%) and the pocket count on
+250 (one assembly of 1000+ pockets left out); on the 121 tuned parts on 114
+and 117.
 
 Where pockets still differ, the image builds one pocket per group of floors:
 a wall can belong to two pockets (1258), and a pocket sunk into another's

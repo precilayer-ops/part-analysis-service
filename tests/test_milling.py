@@ -339,3 +339,27 @@ def test_half_hole_through_the_side_is_side_milling():
     f = features(BRepAlgoAPI_Cut(box(0, 0, 0, 30, 20, 10), cyl).Shape())
     assert f["prismaticMilling"] == []
     assert len(f["sideMilling"]) == 1
+
+
+def round_edges(shape, radius, pick):
+    """The shape with every edge whose two end points satisfy pick rounded."""
+    mk = BRepFilletAPI_MakeFillet(shape)
+    exp = TopExp_Explorer(shape, TopAbs_EDGE)
+    while exp.More():
+        edge = TopoDS.Edge_s(exp.Current())
+        ends = [BRep_Tool.Pnt_s(v) for v in (TopExp.FirstVertex_s(edge), TopExp.LastVertex_s(edge))]
+        if all(pick(p) for p in ends):
+            mk.Add(radius, edge)
+        exp.Next()
+    return mk.Shape()
+
+
+def test_round_where_a_groove_floor_meets_the_end_is_a_fillet():
+    # A groove whose floor rounds off into the part's end face: the round
+    # meets the groove's walls in concave edges but lies across its axis
+    # (as on 085DAP127): a fillet, not a groove face.
+    block = BRepAlgoAPI_Cut(box(0, 0, 0, 40, 26, 30), box(-1, 20, 10, 42, 10, 10)).Shape()
+    f = features(round_edges(block, 8, lambda p: p.X() > 39.9 and abs(p.Y() - 20) < 1e-6))
+    (groove,) = f["prismaticMilling"]
+    rounds = [c for c in f["filletChains"] if c["convex"]]
+    assert len(rounds) == 1 and rounds[0]["faceIds"][0] not in groove["faceIds"]

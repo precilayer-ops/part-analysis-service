@@ -49,7 +49,7 @@ def _blend_shape(face):
     return None, 0.0, 0.0, ()
 
 
-def _convex(face):
+def convex(face):
     """A round (material inside the blend's curvature), not a concave fillet."""
     surf = BRepAdaptor_Surface(face)
     kind = surf.GetType()
@@ -139,7 +139,7 @@ def fillet(aag, fid):
 
 
 def _fillet_record(fid, face, radius, length, arc, ends):
-    return {"faceIds": [fid], "totalLength": length, "radius": radius, "convex": _convex(face),
+    return {"faceIds": [fid], "totalLength": length, "radius": radius, "convex": convex(face),
             "contourLength": 0.0 if ends is None else radius * arc}  # (a sphere: none)
 
 
