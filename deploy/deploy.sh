@@ -1,7 +1,10 @@
 #!/bin/bash
 # Runs on a host (see docs/DEPLOY.md). One container per deployment, named
 # featrec-<deployment>, on the host's network at the deployment's port, with
-# its settings from /etc/featrec/<deployment>.env.
+# its settings from /etc/featrec/<deployment>.env. The container's hard limits
+# keep the host up whatever a file does: CONTAINER_MEMORY (swap included) and
+# CONTAINER_CPUS from that file when set, at most 512 processes, and first in
+# line for the kernel's out-of-memory killer, before the host's own services.
 #
 #   deploy.sh deploy <deployment> <image> <port>
 #       start <image>; if /health does not answer within HEALTH_WAIT seconds,
@@ -54,6 +57,11 @@ restore() {  # restore <name>: the previous container back in place
 deploy() {  # deploy <deployment> <image> <port>
   local name="featrec-$1" image=$2 port=$3 env="$ENV_DIR/$1.env"
   [ -r "$env" ] || { echo "missing $env (docs/DEPLOY.md, host setup)"; exit 1; }
+  local memory cpus limits=(--pids-limit 512 --oom-score-adj 500)
+  memory=$(sed -n 's/^CONTAINER_MEMORY=//p' "$env" | tail -n 1)
+  cpus=$(sed -n 's/^CONTAINER_CPUS=//p' "$env" | tail -n 1)
+  [ -z "$memory" ] || limits+=(--memory "$memory" --memory-swap "$memory")
+  [ -z "$cpus" ] || limits+=(--cpus "$cpus")
   docker pull -q "$image" >/dev/null
   if docker inspect "$name" >/dev/null 2>&1; then
     docker rm -f "$name-prev" >/dev/null 2>&1 || true
@@ -63,7 +71,7 @@ deploy() {  # deploy <deployment> <image> <port>
     echo "port $port is taken by something else (the old app?): switch over first (docs/DEPLOY.md)"
     exit 1
   fi
-  docker run -d --name "$name" --restart unless-stopped --network host \
+  docker run -d --name "$name" --restart unless-stopped --network host "${limits[@]}" \
     -e PORT="$port" -e ENV_FILE=/run/featrec.env -v "$env:/run/featrec.env:ro" \
     -e SLOTS_DIR=/slots -v "$SLOTS_DIR:/slots" \
     --log-opt max-size=20m --log-opt max-file=5 "$image" >/dev/null

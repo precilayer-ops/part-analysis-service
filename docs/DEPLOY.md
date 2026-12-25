@@ -52,8 +52,28 @@ The script:
 - installs Docker if it is missing;
 - creates `/var/lib/featrec/slots`, shared by all containers on the host;
 - writes `/etc/featrec/<deployment>.env` (mode 600), adding `WORKERS=1`,
-  `MIN_WORKERS=0` and `HOST_SLOTS` (the CPU count; set `HOST_SLOTS=<n>` before
-  `sudo` to choose).
+  `MIN_WORKERS` (1 for `prod-*`: a warm worker, ~110 MB; else 0),
+  `HOST_SLOTS` (the CPU count; set `HOST_SLOTS=<n>` before `sudo` to choose),
+  the container's hard limits `CONTAINER_MEMORY` (2560 MB for `prod-*`, else
+  2048 MB; set `PROD_MEMORY_MB` / `DEV_MEMORY_MB` to choose) and
+  `CONTAINER_CPUS` (the CPU count less half a CPU), and `WORKER_MEMORY_MB`
+  512 MB below the container's limit.
+
+### Keeping the host up
+
+A file may fail; the host must not. Each file runs in a worker process that
+is killed above `WORKER_MEMORY_MB` or after `JOB_TIMEOUT`, and that file
+fails. Below that, `deploy.sh` starts every container with hard limits: its
+memory (swap included, so it never pushes the host into swap), its CPUs, at
+most 512 processes, and first in line for the kernel's out-of-memory killer,
+ahead of the host's own services. Logs are capped at 5 × 20 MB per container.
+
+Size the memory limits so that all containers on a host together fit in the
+memory the host has free with its other services running (`free -m`,
+"available"). The defaults fit a prod and a dev deployment (4.5 GB) on an
+8 GB host with about 5 GB available. A file needing more than its worker's
+limit fails with a clear message (on the defaults, STEP files above roughly
+65 MB on prod and 50 MB on dev).
 
 The other settings are in [`service/settings.py`](../service/settings.py).
 
