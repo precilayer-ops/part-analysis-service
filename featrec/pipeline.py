@@ -89,10 +89,10 @@ def inspect_body(solid):
 
 
 def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False):
-    """The output document for a STEP file. With out_stem (the JSON path
+    """The output document for a STEP or IGES file. With out_stem (the JSON path
     without .json), also writes the snapshot and GLB files next to it."""
     started = time.time()
-    unit = loader.original_unit(path)
+    unit, parts = loader.read(path)
     doc = {
         "processingTime": None,
         "sdk": SDK_NAME,
@@ -104,7 +104,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
         "parts": [],
     }
     snapshot = []
-    for part in loader.read_step(path):
+    for part in parts:
         bodies = []
         for index, solid in enumerate(part["solids"], start=1):
             profile, body, meshes = inspect_body(solid)

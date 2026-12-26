@@ -1,7 +1,10 @@
-"""Reads a STEP file into parts (with names and XDE label ids) and solid bodies."""
+"""Reads a STEP or IGES file into parts (with names and XDE label ids) and solid bodies."""
 import re
 
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+from OCP.gp import gp_Trsf
 from OCP.IFSelect import IFSelect_RetDone
+from OCP.IGESControl import IGESControl_Reader
 from OCP.STEPCAFControl import STEPCAFControl_Reader
 from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
 from OCP.TDF import TDF_Label, TDF_LabelSequence, TDF_Tool
@@ -19,8 +22,8 @@ _PREFIX = {None: "metre", "MILLI": "millimetre", "CENTI": "centimetre",
            "MICRO": "micrometre", "KILO": "kilometre", "DECI": "decimetre"}
 _CONV_RE = re.compile(r"CONVERSION_BASED_UNIT\s*\(\s*'(\w+)'", re.I)
 # Millimetres per file unit (the document's unitScaleFactor; geometry is
-# always read in millimetres).
-UNIT_SCALE = {"millimetre": 1, "inch": 25.4, "foot": 304.8, "metre": 1000,
+# always read in millimetres; IGES has no unit string, as the SDK reports it).
+UNIT_SCALE = {"": 1, "millimetre": 1, "inch": 25.4, "foot": 304.8, "metre": 1000,
               "centimetre": 10, "decimetre": 100, "micrometre": 0.001, "kilometre": 1e6}
 
 
@@ -104,3 +107,29 @@ def read_step(path):
     for label in _sequence(labels):
         add(label, TopLoc_Location())
     return list(parts.values())
+
+
+def read_iges(path):
+    """An IGES file as one part, as the SDK gives it. Most CAD systems
+    export IGES as loose trimmed surfaces: these are sewn into solids,
+    closing gaps up to 0.01 mm (far below any machined feature)."""
+    reader = IGESControl_Reader()
+    if reader.ReadFile(path) != IFSelect_RetDone or not reader.TransferRoots():
+        raise ValueError(f"Unrecognized file format: {path}")
+    shape = reader.OneShape()
+    solids = extract_solids(shape)
+    if not solids:
+        sewing = BRepBuilderAPI_Sewing(0.01)
+        sewing.Add(shape)
+        sewing.Perform()
+        solids = extract_solids(sewing.SewedShape())
+    return [{"id": "0:1:1:1", "name": "SOLID", "solids": solids, "placements": [gp_Trsf()]}]
+
+
+def read(path):
+    """(original unit string, parts) for a STEP file, or else an IGES file:
+    the SDK goes by the content, not the extension."""
+    try:
+        return original_unit(path), read_step(path)
+    except ValueError:
+        return "", read_iges(path)

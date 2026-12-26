@@ -1,7 +1,7 @@
 # part-analysis-service
 
 Our service for analysing parts from their CAD files, built on Open CASCADE
-(OCP). Today it recognizes CNC features and checks DFM in STEP files (the
+(OCP). Today it recognizes CNC features and checks DFM in STEP and IGES files (the
 `featrec` package) and serves them to the frontend (the `service` package).
 It replaces the licensed Quaoar SDK image used by `8xp_ndcs_quaoar_app` and
 writes the same JSON structure that app reads
@@ -12,6 +12,13 @@ in place), so the app sees more than one part and flags the file as an
 assembly. The SDK lists the parts of a file (components, or solids side by
 side) in an order of its own (1, 2, 3, 4, 5 come out as 2, 3, 1, 4, 5),
 which we do not reproduce: ours follow the file.
+As the SDK does, a file is read as STEP or else IGES whatever its extension
+(the admin Cost Calculator accepts IGES). An IGES file gives one part
+`0:1:1:1` named `SOLID`, with no unit string (`unitScaleFactor` 1), its loose
+surfaces sewn into a solid. Geometry, volume and face areas come out as from
+STEP, but IGES stores cylinders and cones as general surfaces of revolution,
+so holes and turned diameters are not recognized: the SDK has the same gap,
+and the unrecognized faces send such parts for review.
 
 ## Run
 
