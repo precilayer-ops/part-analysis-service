@@ -115,7 +115,7 @@ def read_iges(path):
     closing gaps up to 0.01 mm (far below any machined feature)."""
     reader = IGESControl_Reader()
     if reader.ReadFile(path) != IFSelect_RetDone or not reader.TransferRoots():
-        raise ValueError(f"Unrecognized file format: {path}")
+        raise ValueError(f"Not a readable STEP or IGES file: {path}")
     shape = reader.OneShape()
     solids = extract_solids(shape)
     if not solids:

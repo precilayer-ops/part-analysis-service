@@ -8,7 +8,9 @@ import uuid
 import boto3
 import pytest
 from moto import mock_aws
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCP.gp import gp_Pln
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from pymongo import MongoClient
 from pymongo.errors import ServerSelectionTimeoutError
@@ -58,10 +60,10 @@ def service(db, tmp_path):
             pool.close()
 
 
-def _step(tmp_path):
+def _step(tmp_path, shape=None):
     path = str(tmp_path / "block.stp")
     writer = STEPControl_Writer()
-    writer.Transfer(BRepPrimAPI_MakeBox(40, 20, 10).Shape(), STEPControl_AsIs)
+    writer.Transfer(shape or BRepPrimAPI_MakeBox(40, 20, 10).Shape(), STEPControl_AsIs)
     writer.Write(path)
     return path
 
@@ -102,6 +104,18 @@ def test_a_bad_file_completes_with_the_apps_error(service, tmp_path):
     answer = client.get(f"/api/v1/check-status/{r.json()['jobId']['id']}").json()
     assert answer["status"] == "completed"
     assert answer["result"]["status"] is False and answer["result"]["error"] == "Failed to process files"
+    assert answer["result"]["details"] == "ValueError: Not a readable STEP or IGES file: the input file"
+
+
+def test_a_file_without_a_solid_fails_with_its_reason(service, tmp_path):
+    # A STEP file with one loose face: nothing to machine, and nothing the app
+    # could price but zero volume.
+    client, _, _ = service
+    with open(_step(tmp_path, BRepBuilderAPI_MakeFace(gp_Pln(), 0, 10, 0, 10).Face()), "rb") as fh:
+        r = client.post("/api/v1/process", files={"file": ("face.stp", fh.read(), "application/step")})
+    answer = client.get(f"/api/v1/check-status/{r.json()['jobId']['id']}").json()
+    assert answer["result"]["status"] is False and answer["result"]["error"] == "Failed to process files"
+    assert answer["result"]["details"] == "ValueError: The file contains no solid body (nothing to machine)"
 
 
 def test_requests_the_app_rejects(service):

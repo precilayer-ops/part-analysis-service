@@ -19,6 +19,11 @@ surfaces sewn into a solid. Geometry, volume and face areas come out as from
 STEP, but IGES stores cylinders and cones as general surfaces of revolution,
 so holes and turned diameters are not recognized: the SDK has the same gap,
 and the unrecognized faces send such parts for review.
+A file with no solid body (only surfaces or edges, or an empty part, as
+085DAP1232, 1351 and 1352 are) fails like an unreadable file, with
+`details` "ValueError: The file contains no solid body (nothing to machine)":
+the SDK gives it a part with no bodies, which the app would price from zero
+volume without review.
 
 ## Run
 

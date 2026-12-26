@@ -93,6 +93,10 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
     without .json), also writes the snapshot and GLB files next to it."""
     started = time.time()
     unit, parts = loader.read(path)
+    if not any(part["solids"] for part in parts):
+        # The SDK gives such a file a part with no bodies, which the app then
+        # prices from zero volume: fail it instead, as an unreadable file.
+        raise ValueError("The file contains no solid body (nothing to machine)")
     doc = {
         "processingTime": None,
         "sdk": SDK_NAME,
