@@ -29,7 +29,7 @@ def original_unit(path):
         text = fh.read()
     conv = _CONV_RE.search(text)
     if conv and conv.group(1).upper() in ("INCH", "FOOT"):
-        return conv.group(1).lower()
+        return conv.group(1)  # spelled as in the file, as the SDK reports it
     m = _UNIT_RE.search(text)
     if m:
         return _PREFIX.get(m.group(1) and m.group(1).upper(), "metre")

@@ -93,7 +93,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
         "sdkVersion": SDK_VERSION,
         "sdkHash": SDK_HASH,
         "file": path,
-        "unitScaleFactor": loader.UNIT_SCALE[unit],
+        "unitScaleFactor": loader.UNIT_SCALE[unit.lower()],
         "originalUnitString": unit,
         "parts": [],
     }

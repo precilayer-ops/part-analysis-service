@@ -7,8 +7,10 @@ from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from featrec.pipeline import inspect_file
 
 
-@pytest.mark.parametrize("unit, name, scale", [("MM", "millimetre", 1), ("INCH", "inch", 25.4),
-                                                ("M", "metre", 1000)])
+# An inch or foot file keeps its own spelling ('INCH' as written here; the
+# SDK says 'inch' for a file that writes 'inch').
+@pytest.mark.parametrize("unit, name, scale", [("MM", "millimetre", 1), ("INCH", "INCH", 25.4),
+                                                ("FT", "FOOT", 304.8), ("M", "metre", 1000)])
 def test_unit_scale_factor(tmp_path, unit, name, scale):
     Interface_Static.SetCVal_s("write.step.unit", unit)
     try:
