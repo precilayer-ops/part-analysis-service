@@ -4,7 +4,7 @@ import math
 import pytest
 from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_NurbsConvert
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                              BRepPrimAPI_MakePrism)
@@ -363,3 +363,14 @@ def test_round_where_a_groove_floor_meets_the_end_is_a_fillet():
     (groove,) = f["prismaticMilling"]
     rounds = [c for c in f["filletChains"] if c["convex"]]
     assert len(rounds) == 1 and rounds[0]["faceIds"][0] not in groove["faceIds"]
+
+
+def test_pocket_with_a_freeform_wall_counts_but_is_unrecognized():
+    block = box(0, 0, 0, 60, 40, 20)
+    tool = BRepPrimAPI_MakeBox(gp_Pnt(15, 10, 10), 30, 20, 15).Shape()
+    plain = inspect_body(extract_solids(BRepAlgoAPI_Cut(block, tool).Shape())[0])[1]
+    assert len(plain["features"]["prismaticMilling"]) == 1 and plain["unrecognized"] == []
+    # The same pocket with its walls as B-spline surfaces.
+    freeform = inspect_body(extract_solids(BRepAlgoAPI_Cut(block, BRepBuilderAPI_NurbsConvert(tool).Shape()).Shape())[0])[1]
+    (pocket,) = freeform["features"]["prismaticMilling"]
+    assert set(pocket["faceIds"]) <= set(freeform["unrecognized"])

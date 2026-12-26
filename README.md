@@ -218,6 +218,14 @@ part's end, 127: 36 of 36 such rounds are fillets in the image), nor when
 they are corner blends (tori: 49 of 52 are fillets in the image); without
 them, pockets they joined fall apart.
 
+`unrecognized` decides whether the app prices a part or sends it for review
+(any face listed means review). A pocket with a freeform face still counts,
+but its faces are listed too: such pockets are beyond 2.5-axis recognition,
+and the image gives up on them (1235). Of the 419 reference parts, 373 get
+the same review decision as from the image's output; on 19 the image lists
+faces we recognize (mostly single planes in plain pockets, and 474's 120-face
+pocket) and on 27 we list faces it recognizes.
+
 On 299 parts the rules were never tuned on (300 random parts, two timed out
 in the image), `no_of_features` matches on 213 (71%) and the pocket count on
 250 (one assembly of 1000+ pockets left out); on the 121 tuned parts on 114

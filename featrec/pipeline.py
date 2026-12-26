@@ -4,7 +4,7 @@ import hashlib
 import pathlib
 import time
 
-from . import blends, dfm, export, holes, lathe, loader, milled, milling, raycast, summary
+from . import blends, dfm, export, geom, holes, lathe, loader, milled, milling, raycast, summary
 from .aag import AAG
 
 SDK_NAME = "8xParts Feature Recognition"
@@ -46,6 +46,11 @@ def inspect_body(solid):
                                                        lathe_features.get("mainTurningAxis"))
     # Corner blends inside pockets belong to the pocket, not to a fillet chain.
     fillets, _ = blends.recognize_fillets(aag, used | pocket_faces)
+    # A pocket with a freeform face is beyond 2.5-axis pocket recognition: it
+    # still counts, but its faces are also unrecognized, so the app sends the
+    # part for review (as it does when the SDK gives up on a pocket).
+    uncertain = {f for p in milling_features["prismaticMilling"]
+                 if any(aag.kinds[g] == geom.FREEFORM for g in p["faceIds"]) for f in p["faceIds"]}
     milled_faces = []
     if body_type == "CNC_MILLING":
         milling_features["shafts"] = milling.recognize_shafts(aag)
@@ -65,15 +70,16 @@ def inspect_body(solid):
     }
     if lathe_features:
         features["concentricPockets"] = []  # (empty on every reference lathe body)
-    # Faces in no feature (the milled-face list and the turned profile's
-    # segments are no features) that are not turned either.
+    # Unrecognized: the uncertain pocket faces, and faces in no feature (the
+    # milled-face list and the turned profile's segments are no features)
+    # that are not turned either.
     listed = _listed_faces({k: v for k, v in features.items() if k not in ("milledFaces3Axes", "nvFeatures")})
     return profile, {
         "processingTime": round(time.time() - started, 3),
         "type": body_type,
         "semanticCodes": {"warnings": warnings},  # dropped when empty, as the SDK does
         "summary": summary.compute(solid, aag, box),
-        "unrecognized": [f for f in sorted(aag.ids()) if f not in listed and f not in turned],
+        "unrecognized": [f for f in sorted(aag.ids()) if f in uncertain or (f not in listed and f not in turned)],
         "features": {k: features[k] for k in FEATURE_ORDER if k in features},
         # (the outline is empty in every SDK output)
         "extras": {"latheObstructions": obstructions, "outline": {"processingTime": 0, "contours": []}},
