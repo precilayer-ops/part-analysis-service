@@ -108,6 +108,26 @@ Measured on 40 random parts (median 34 KB), 2 CPUs: 0.34 s median of
 processing per file (p90 1.1 s); the licensed image logs 8.3 s median plus
 its start-up per run.
 
+## Check a change against the reference parts
+
+Before every push, check that the change leaves the MongoDB records of the
+reference parts as they were (they hold what the app prices from):
+
+    tools/check_reference.sh "D:/Testing 3D Files" D:/8xParts_NDCS_Files/Projects/featrec-reference
+
+It builds the service image from this checkout, runs each part in
+`<ref dir>/list.txt` through it and compares the records (staging and the
+five feature tables, without ids, times and paths) with
+`<ref dir>/baseline.json`. It lists what changed, most serious first: the
+app's auto-price decision (processed, nothing unrecognized, one part, holes
+from 2 mm), then the price inputs (`type`, `no_of_features`, the volumes,
+`faceAreas`, the bounding box, the lathe sizes), then any other stored
+field, and exits 1 if anything changed. A change that should move results
+is accepted with `--accept`, which writes the new baseline: say in the
+commit what moved and why. The 420 parts take about 8 minutes on 2 CPUs
+(085DAP1365, 7 minutes alone, is left out). The parts and the baseline are
+customer data and stay off the repository.
+
 ## Compare with the licensed Quaoar image
 
 1. Put STEP file names (one per line) in `<out dir>\list.txt` and copy
