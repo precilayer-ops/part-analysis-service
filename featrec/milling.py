@@ -24,9 +24,10 @@ from OCP.BRepClass import BRepClass_FaceClassifier
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepTools import BRepTools
 from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+from OCP.ElSLib import ElSLib
 from OCP.GProp import GProp_GProps
 from OCP.IntCurvesFace import IntCurvesFace_Intersector
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN, TopAbs_VERTEX
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN, TopAbs_OUT, TopAbs_VERTEX
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
@@ -46,7 +47,7 @@ REACH_GRID = 3  # sample points per face side for the reachability test
 REACH_GRID_MAX = 27  # finer grids (x3) are tried while no point lands inside the face
 REACH_START = 1e-3  # mm: rays start this far off the face
 RAY_BOX_GAP = 1e-3  # mm: face boxes are enlarged by this before the ray test
-RAY_CACHE = 2000  # face intersectors kept between rays
+RAY_CACHE = 2000  # face intersectors (and plane classifiers) kept between rays
 FULL_TURN = 2 * math.pi - math.radians(2.0)
 OFF_FACE = 0.05  # mm: the SDK's side access rays (and a plane's opposite face) start this far off the face
 
@@ -56,12 +57,18 @@ class Rays:
 
     A ray is tested only against the faces whose bounding box it crosses;
     their intersectors are built on demand and at most RAY_CACHE are kept,
-    so memory does not grow with the size of the part."""
+    so memory does not grow with the size of the part. A plane is met where
+    the ray crosses its support inside the face: that point is classified
+    in 2D, which on a plane with many holes is far quicker than the general
+    intersector (the same answer, up to rounding)."""
 
     def __init__(self, aag):
         self.aag = aag
         lo, hi = [], []
+        self.planes = {}
         for fid in aag.ids():
+            if aag.kinds[fid] == geom.PLANE:
+                self.planes[fid] = BRepAdaptor_Surface(aag.face(fid)).Plane()
             box = Bnd_Box()
             BRepBndLib.Add_s(aag.face(fid), box, False)
             box.Enlarge(RAY_BOX_GAP)
@@ -72,14 +79,31 @@ class Rays:
         self.lo, self.hi = np.array(lo).T.copy(), np.array(hi).T.copy()
         self.cache = OrderedDict()
 
-    def _intersector(self, fid):
-        isect = self.cache.pop(fid, None)
-        if isect is None:
-            isect = IntCurvesFace_Intersector(self.aag.face(fid), 1e-6)
+    def _cached(self, key, make):
+        value = self.cache.pop(key, None)
+        if value is None:
+            value = make()
             if len(self.cache) >= RAY_CACHE:
                 self.cache.popitem(last=False)
-        self.cache[fid] = isect
-        return isect
+        self.cache[key] = value
+        return value
+
+    def _meets(self, fid, line):
+        """The distances along the ray at which it meets the face."""
+        plane = self.planes.get(fid)
+        direction = line.Direction()
+        if plane is not None:
+            along = direction.Dot(plane.Axis().Direction())
+            if abs(along) > 1e-12:  # (a ray along the plane goes to the intersector)
+                t = gp_Vec(line.Location(), plane.Location()).Dot(gp_Vec(plane.Axis().Direction())) / along
+                if t < REACH_START:
+                    return []
+                inside = self._cached(("in", fid), lambda: BRepTopAdaptor_FClass2d(self.aag.face(fid), 1e-6))
+                u, v = ElSLib.Parameters_s(plane, line.Location().Translated(gp_Vec(direction).Multiplied(t)))
+                return [t] if inside.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT else []
+        isect = self._cached(fid, lambda: IntCurvesFace_Intersector(self.aag.face(fid), 1e-6))
+        isect.Perform(line, REACH_START, 1e9)
+        return [isect.WParameter(k) for k in range(1, isect.NbPnt() + 1)]
 
     def _crossed(self, p, direction):
         """(line, ids of the faces whose box the ray from p crosses, nearest
@@ -106,12 +130,7 @@ class Rays:
     def _blocked(self, p, direction):
         """True when the ray from p along the direction meets the part."""
         line, fids, _ = self._crossed(p, direction)
-        for fid in fids:
-            isect = self._intersector(fid)
-            isect.Perform(line, REACH_START, 1e9)
-            if isect.NbPnt():
-                return True
-        return False
+        return any(self._meets(fid, line) for fid in fids)
 
     def distance(self, p, direction):
         """How far the ray from p along the direction goes before it meets
@@ -121,11 +140,9 @@ class Rays:
         for fid, t in zip(fids, enter):
             if best is not None and t > best:  # (no face is met before its box)
                 break
-            isect = self._intersector(fid)
-            isect.Perform(line, REACH_START, 1e9)
-            for k in range(1, isect.NbPnt() + 1):
-                if best is None or isect.WParameter(k) < best:
-                    best = isect.WParameter(k)
+            for w in self._meets(fid, line):
+                if best is None or w < best:
+                    best = w
         return best
 
     def reachable(self, aag, fid, direction):
