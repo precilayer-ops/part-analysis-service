@@ -22,7 +22,11 @@ PARALLEL_TOL = math.radians(0.5)
 SQUARE_TOL = math.radians(1.0)
 EVEN_TOL = math.radians(1.0)  # rail angles this close bevel evenly
 SQUAT = 1.5  # an even convex bevel shorter than this many widths is a flat, not a chamfer
-FACET = math.radians(3.0)  # a strip turning less than this at both rails is a facet of a curve
+# A strip turning less than this at both rails is a facet of a curve (a
+# wall made of flat strips: the SDK takes them as walls of the pocket they
+# bound). In the reference data such strips turn up to 5.7 degrees, real
+# chamfers 22.5 and more.
+FACET = math.radians(8.0)
 SHALLOW = math.radians(30.0)
 FLARE_MIN = math.radians(5.0)  # a flare turns out at least this much (a drafted wall less)
 QUARTER_TOL = math.radians(1.0)

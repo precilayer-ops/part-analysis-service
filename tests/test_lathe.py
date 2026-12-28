@@ -119,6 +119,16 @@ def test_turned_part_with_milled_flat():
     assert res["type"] == "CNC_LATHE_MILLING"
 
 
+def test_shaft_split_into_halves_is_turned():
+    # Every surface in two 180-degree faces (as some CAD exports write
+    # them): together they go all the way round, so the shaft is turned.
+    def half(x_dir):
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), X, x_dir), 10, 30, math.pi).Shape()
+    res = body(BRepAlgoAPI_Fuse(half(gp_Dir(0, 1, 0)), half(gp_Dir(0, -1, 0))).Shape())
+    assert res["type"] == "CNC_LATHE"
+    assert len(res["features"]["turnDiameters"]) == 2  # each half listed, as the image does
+
+
 def test_plate_with_holes_is_milling():
     plate = BRepPrimAPI_MakeBox(60, 40, 10).Shape()
     hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 20, -1), gp_Dir(0, 0, 1)), 5, 12).Shape()

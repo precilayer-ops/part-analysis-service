@@ -227,6 +227,23 @@ def test_squat_bevel_is_a_flat():
     assert len(f["freeFlat"]) == 7 and not any(x["isChamfer"] for x in f["freeFlat"])
 
 
+def test_strips_of_a_faceted_wall_are_no_chamfers():
+    # A pocket round an island whose wall is 60 flat strips (turning 6
+    # degrees at each edge, as a curve exported as facets): the strips are
+    # walls of the pocket, not chamfers.
+    poly = BRepBuilderAPI_MakePolygon()
+    for k in range(60):
+        a = 2 * math.pi * k / 60
+        poly.Add(gp_Pnt(30 + 6 * math.cos(a), 20 + 6 * math.sin(a), 10))
+    poly.Close()
+    island = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(0, 0, 11)).Shape()
+    pocket = cut(BRepPrimAPI_MakeBox(gp_Pnt(10, 5, 10), 40, 30, 11).Shape(), island)
+    f = body(cut(box(), pocket))["features"]
+    assert f["chamferChains"] == []
+    (milled,) = f["prismaticMilling"]
+    assert len(milled["faceIds"]) == 1 + 4 + 60  # floor, outer walls, strips
+
+
 def _is_z_edge(edge):
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     c = BRepAdaptor_Curve(edge)

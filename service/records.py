@@ -272,7 +272,9 @@ def staging_fields(doc, original_name):
         "total3dFaceArea": round2(get(summary, "total3dFaceArea")),
         "totalVolume_mm3": round2(get(summary, "totalVolume")),
         "faceAreas": round2(jor(face_area_sum, 0)),
-        "unrecognized": length(get(body, "unrecognized")) != 0,
+        # The app prices the first body alone: a part with more bodies is
+        # flagged too (a change from the old app), so it goes for review.
+        "unrecognized": length(get(body, "unrecognized")) != 0 or (length(get(doc, "parts", 0, "bodies")) or 0) > 1,
         "maxDiameter": round2(jor(get(turned, "maxDiameter"), 0)),
         "max_length": round2(jor(get(turned, "length"), 0)),
         "features_turnDiameters": count("turnDiameters"),

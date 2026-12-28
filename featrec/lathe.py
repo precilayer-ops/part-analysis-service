@@ -290,6 +290,17 @@ def obstructions(aag, loc, direction, cats):
     return out
 
 
+def _goes_round(aag, extents):
+    """True when one of the faces goes all the way round the axis, or faces
+    of one kind over the same radius and axial range do together (a turned
+    surface the model splits into halves). extents: {face id: radial_extent}."""
+    spans = {}
+    for f, (r, z0, z1) in extents.items():
+        key = (aag.kinds[f],) + tuple(round(x / 1e-3) for x in (r, z0, z1))
+        spans[key] = spans.get(key, 0.0) + geom.u_span(aag.face(f))
+    return any(span >= FULL_TURN for span in spans.values())
+
+
 def analyze(aag, meshes):
     """Returns (type, lathe features, faces they own, turning profile, lathe
     obstructions) for a body (meshes: its export.face_meshes); type is
@@ -305,9 +316,9 @@ def analyze(aag, meshes):
     internal |= _face_groove_walls(aag, loc, direction, cats, internal, z_lo, z_hi)
     internal |= _enclosed_runs(aag, cats, internal)
     outer = [f for f, c in cats.items() if c != "face" and f not in internal]
-    outer_r = max((radial_extent(aag, loc, direction, [f])[0] for f in outer), default=0.0)
-    if (rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax
-            or max((geom.u_span(aag.face(f)) for f in outer), default=0.0) < FULL_TURN):
+    extents = {f: radial_extent(aag, loc, direction, [f]) for f in outer}
+    outer_r = max((e[0] for e in extents.values()), default=0.0)
+    if rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax or not _goes_round(aag, extents):
         return "CNC_MILLING", {}, set(), None, []
 
     turn_planes, bore_planes = _split_planes(aag, cats, internal)

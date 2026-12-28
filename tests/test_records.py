@@ -58,6 +58,14 @@ def test_answers_order_like_mongoose():
     assert list(warning)[-2:] == ["_id", "__v"]
 
 
+def test_a_part_with_more_bodies_goes_for_review():
+    doc = json.load(open(os.path.join(HERE, "records_input.json")))
+    assert records.build(doc, "synth part.stp")["staging"]["unrecognized"] is False
+    bodies = doc["parts"][0]["bodies"]
+    bodies.append(bodies[0])  # (the app prices the first body only)
+    assert records.build(doc, "synth part.stp")["staging"]["unrecognized"] is True
+
+
 def test_javascript_rounding_and_or():
     assert records.round2(50.125) == 50.13 and records.round2(-0.004) == 0 and records.round2(None) == 0
     assert math.copysign(1, records.round2(-0.004)) < 0  # Math.round gives -0
