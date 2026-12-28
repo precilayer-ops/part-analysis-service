@@ -4,8 +4,8 @@ import math
 import pytest
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeRevol
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
@@ -127,6 +127,33 @@ def test_shaft_split_into_halves_is_turned():
     res = body(BRepAlgoAPI_Fuse(half(gp_Dir(0, 1, 0)), half(gp_Dir(0, -1, 0))).Shape())
     assert res["type"] == "CNC_LATHE"
     assert len(res["features"]["turnDiameters"]) == 2  # each half listed, as the image does
+
+
+def test_round_pin_with_flats_is_turned():
+    # A 10 mm pin with two flats along its whole length: 212 degrees of the
+    # round are left. Cut down to half the round, it is a milled bar.
+    def flat(y, sign):
+        return BRepPrimAPI_MakeBox(gp_Pnt(-1, min(y, y + sign * 10), -10), 32, 10, 20).Shape()
+    pin = cyl(0, 5, 30)
+    res = body(BRepAlgoAPI_Cut(BRepAlgoAPI_Cut(pin, flat(4, 1)).Shape(), flat(-4, -1)).Shape())
+    assert res["type"] == "CNC_LATHE_MILLING"
+    assert len(res["features"]["turnDiameters"]) == 3  # the model's seam splits one side
+    assert res["features"]["maximumTurnedState"]["maxDiameter"] == pytest.approx(10, abs=1e-3)
+    assert body(BRepAlgoAPI_Cut(pin, flat(0, 1)).Shape())["type"] == "CNC_MILLING"
+
+
+def test_lug_with_a_round_end_is_milled():
+    # The round end covers more than half the circle, but it runs smoothly
+    # into the flanks: a milled profile, not a turned diameter.
+    a = math.radians(20)  # the flanks close towards the tail
+    outline = BRepBuilderAPI_MakePolygon()
+    for y, z in ((10 * math.sin(a), 10 * math.cos(a)), (15, 10 / math.cos(a) - 15 * math.tan(a)),
+                 (15, 15 * math.tan(a) - 10 / math.cos(a)), (10 * math.sin(a), -10 * math.cos(a))):
+        outline.Add(gp_Pnt(0, y, z))
+    outline.Close()
+    tail = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(12, 0, 0)).Shape()
+    lug = BRepAlgoAPI_Cut(BRepAlgoAPI_Fuse(cyl(0, 10, 12), tail).Shape(), cyl(-1, 4, 14)).Shape()
+    assert body(lug)["type"] == "CNC_MILLING"
 
 
 def test_plate_with_holes_is_milling():

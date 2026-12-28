@@ -16,7 +16,9 @@ ANG_TOL = math.radians(0.5)
 # A body is turned when its outer turned faces reach at least this share of
 # its max radius about the axis (lathe parts: 0.63-1.0, milled: 0-0.14).
 TURNED_RADIUS_RATIO = 0.5
-# ...and at least one of them goes all the way round the axis.
+# ...and at least one of them covers more than half the circle: the rest may be
+# cut away by flats or slots (lathe parts: 256 degrees and up, milled: to 74).
+MIN_TURNED_SPAN = math.pi + math.radians(2.0)
 FULL_TURN = 2 * math.pi - math.radians(2.0)
 # Thin disks (length/diameter below this) are milled unless turned all over:
 # the reference data has a milled disk with milled features at 0.13 and
@@ -290,15 +292,16 @@ def obstructions(aag, loc, direction, cats):
     return out
 
 
-def _goes_round(aag, extents):
-    """True when one of the faces goes all the way round the axis, or faces
-    of one kind over the same radius and axial range do together (a turned
-    surface the model splits into halves). extents: {face id: radial_extent}."""
+def _mostly_round(aag, extents):
+    """True when one of the faces covers more than half the circle about the
+    axis, or faces of one kind over the same radius and axial range do together
+    (a turned surface split by the model, or by flats and slots).
+    extents: {face id: radial_extent}."""
     spans = {}
     for f, (r, z0, z1) in extents.items():
         key = (aag.kinds[f],) + tuple(round(x / 1e-3) for x in (r, z0, z1))
         spans[key] = spans.get(key, 0.0) + geom.u_span(aag.face(f))
-    return any(span >= FULL_TURN for span in spans.values())
+    return any(span >= MIN_TURNED_SPAN for span in spans.values())
 
 
 def analyze(aag, meshes):
@@ -318,7 +321,7 @@ def analyze(aag, meshes):
     outer = [f for f, c in cats.items() if c != "face" and f not in internal]
     extents = {f: radial_extent(aag, loc, direction, [f]) for f in outer}
     outer_r = max((e[0] for e in extents.values()), default=0.0)
-    if rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax or not _goes_round(aag, extents):
+    if rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax or not _mostly_round(aag, extents):
         return "CNC_MILLING", {}, set(), None, []
 
     turn_planes, bore_planes = _split_planes(aag, cats, internal)
