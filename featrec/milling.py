@@ -639,6 +639,8 @@ def _is_bevel(aag, group):
         return False
     if any(link.kind == CONCAVE and nb in group for f in group for nb, link in aag.neighbors(f).items()):
         return False
+    if any(aag.kinds[f] == geom.PLANE and _principal(face_normal(aag, f)) for f in group):
+        return False  # a floor rounded into its walls
     axes = list(AXES) + [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in group if aag.kinds[f] != geom.PLANE]
     return not any(_runs_along(aag, group, a) for a in axes)
 
@@ -711,6 +713,25 @@ def _rim_rounds(aag, group, pocket, free):
         if all(l.kind == SMOOTH for l in links.values()) and any(nb in group for nb in links) and any(
                 _parallel(aag, c, a) for a in axes):
             out.add(c)
+    return out
+
+
+def _turned_edge_rounds(aag, group, turned, free, grouped):
+    """Outer rounds (or runs of them) between a pocket's wall and a turned
+    surface, the broken edge of a slot in a shaft: cut with the pocket."""
+    rounds = {f for f in free if aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f))}
+    out = set()
+    for start in sorted({nb for f in group for nb in aag.neighbors(f)} & rounds):
+        run, stack, smooth = set(), [start], set()
+        while stack:
+            f = stack.pop()
+            if f not in run:
+                run.add(f)
+                smooth |= {nb for nb, link in aag.neighbors(f).items() if link.kind == SMOOTH}
+                stack += smooth & rounds - run
+        around = {nb for f in run for nb in aag.neighbors(f)} - run
+        if smooth & group and smooth & turned and around <= grouped | turned:
+            out |= run
     return out
 
 
@@ -803,6 +824,8 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             pocket = _pocket(aag, rays, group)
         taken = _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped)
         taken |= _rim_rounds(aag, group, pocket, free)
+        if turning_axis is not None:
+            taken |= _turned_edge_rounds(aag, group, exclude, free, grouped)
         if taken:
             group |= taken
             owned |= taken

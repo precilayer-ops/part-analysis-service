@@ -20,6 +20,9 @@ TURNED_RADIUS_RATIO = 0.5
 # cut away by flats or slots (lathe parts: 256 degrees and up, milled: to 74).
 MIN_TURNED_SPAN = math.pi + math.radians(2.0)
 FULL_TURN = 2 * math.pi - math.radians(2.0)
+# A turned surface whose pieces together cover this much stays turned where
+# milled features round off its edges.
+NEARLY_ROUND = math.radians(300.0)
 # Thin disks (length/diameter below this) are milled unless turned all over:
 # the reference data has a milled disk with milled features at 0.13 and
 # turned ones at 0.167 (every face turned) and 0.24.
@@ -86,11 +89,15 @@ def classify_faces(aag, loc, direction):
         if ax is None or not _on_axis(loc, direction, ax):
             continue
         cats[fid] = {geom.CYLINDER: "diameter", geom.CONE: "taper"}.get(kind, "contour")
-    # A partial revolved face that blends into, or meets in a concave corner,
-    # a face that is not coaxial is part of a milled feature, not turned.
-    for fid in [f for f, c in cats.items() if c != "face"]:
+    # A partial revolved face that meets a face that is not coaxial in a
+    # concave corner, or blends into one, is part of a milled feature, not
+    # turned (blending: unless it is a piece of a nearly whole round).
+    revolved = [f for f, c in cats.items() if c != "face"]
+    spans = _spans(aag, {f: radial_extent(aag, loc, direction, [f]) for f in revolved})
+    for fid in revolved:
+        cuts = (CONCAVE,) if spans[fid] >= NEARLY_ROUND else (SMOOTH, CONCAVE)
         if geom.u_span(aag.face(fid)) < FULL_TURN and any(
-                link.kind in (SMOOTH, CONCAVE) and nb not in cats for nb, link in aag.neighbors(fid).items()):
+                link.kind in cuts and nb not in cats for nb, link in aag.neighbors(fid).items()):
             del cats[fid]
     return cats
 
@@ -209,6 +216,8 @@ def _split_planes(aag, cats, internal):
         links = aag.neighbors(f)
         if not any(n in revolved for n in links):
             continue
+        if any(l.kind == SMOOTH and n not in cats and geom.is_internal(aag.face(n)) for n, l in links.items()):
+            continue  # the floor of a milled feature, rounded into its wall
         if (any(l.kind == CONCAVE and n in internal for n, l in links.items())
                 or all(n in internal for n in links if n in revolved)):
             bore.add(f)
@@ -292,16 +301,16 @@ def obstructions(aag, loc, direction, cats):
     return out
 
 
-def _mostly_round(aag, extents):
-    """True when one of the faces covers more than half the circle about the
-    axis, or faces of one kind over the same radius and axial range do together
-    (a turned surface split by the model, or by flats and slots).
+def _spans(aag, extents):
+    """{face id: angle about the axis that it covers together with the other
+    faces of its kind over the same radius and axial range} (one turned
+    surface, split by the model or by flats and slots).
     extents: {face id: radial_extent}."""
-    spans = {}
-    for f, (r, z0, z1) in extents.items():
-        key = (aag.kinds[f],) + tuple(round(x / 1e-3) for x in (r, z0, z1))
-        spans[key] = spans.get(key, 0.0) + geom.u_span(aag.face(f))
-    return any(span >= MIN_TURNED_SPAN for span in spans.values())
+    keys = {f: (aag.kinds[f],) + tuple(round(x / 1e-3) for x in e) for f, e in extents.items()}
+    totals = {}
+    for f, key in keys.items():
+        totals[key] = totals.get(key, 0.0) + geom.u_span(aag.face(f))
+    return {f: totals[key] for f, key in keys.items()}
 
 
 def analyze(aag, meshes):
@@ -321,7 +330,7 @@ def analyze(aag, meshes):
     outer = [f for f, c in cats.items() if c != "face" and f not in internal]
     extents = {f: radial_extent(aag, loc, direction, [f]) for f in outer}
     outer_r = max((e[0] for e in extents.values()), default=0.0)
-    if rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax or not _mostly_round(aag, extents):
+    if rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax or max(_spans(aag, extents).values()) < MIN_TURNED_SPAN:
         return "CNC_MILLING", {}, set(), None, []
 
     turn_planes, bore_planes = _split_planes(aag, cats, internal)

@@ -6,7 +6,7 @@ from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone,
-                             BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism)
+                             BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere)
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
@@ -242,6 +242,39 @@ def test_strips_of_a_faceted_wall_are_no_chamfers():
     assert f["chamferChains"] == []
     (milled,) = f["prismaticMilling"]
     assert len(milled["faceIds"]) == 1 + 4 + 60  # floor, outer walls, strips
+
+
+def test_crossing_slots_with_rounded_floor_corners_are_a_pocket():
+    # The floor runs smoothly into every wall and the walls share no
+    # direction with it: a pocket all the same, not a bevel.
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    cross = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(-1, 15, 10), 62, 10, 11).Shape(),
+                             BRepPrimAPI_MakeBox(gp_Pnt(25, -1, 10), 10, 42, 11).Shape())
+    cross.SimplifyResult()
+    fillet = BRepFilletAPI_MakeFillet(cross.Shape())
+    for edge in all_edges(cross.Shape()):
+        c = BRepAdaptor_Curve(edge)
+        a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+        at_end = all(p.X() in (-1, 61) for p in (a, b)) or all(p.Y() in (-1, 41) for p in (a, b))
+        if a.Z() < 10.01 and b.Z() < 10.01 and not at_end:
+            fillet.Add(2, edge)
+    res = body(cut(box(), fillet.Shape()))
+    (pocket,) = res["features"]["prismaticMilling"]
+    assert len(pocket["faceIds"]) >= 1 + 8 + 8  # floor, walls, rounded corners
+    assert res["features"]["endMilling"] == []
+    assert res["unrecognized"] == []
+
+
+def test_ball_standing_on_a_face_is_unrecognized():
+    # A shallow dome in two halves: they run smoothly into each other only, so it
+    # blends nothing and needs a ball end mill. It goes for review.
+    def half(sign):
+        axes = gp_Ax2(gp_Pnt(30, 20, 17), gp_Dir(0, 0, 1), gp_Dir(sign, 0, 0))
+        return BRepPrimAPI_MakeSphere(axes, 5, math.pi).Shape()
+    dome = BRepAlgoAPI_Fuse(half(1), half(-1)).Shape()
+    res = body(BRepAlgoAPI_Fuse(box(), dome).Shape())
+    assert res["features"]["filletChains"] == []
+    assert len(res["unrecognized"]) == 2
 
 
 def _is_z_edge(edge):

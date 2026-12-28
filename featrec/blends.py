@@ -109,6 +109,8 @@ def recognize_fillets(aag, exclude):
         face = aag.face(fid)
         links = aag.neighbors(fid)
         smooth = [nb for nb, l in links.items() if l.kind == SMOOTH]
+        if aag.kinds[fid] == geom.SPHERE and all(aag.kinds[nb] == geom.SPHERE for nb in smooth):
+            continue  # a ball standing on a face, not a blend
         if aag.kinds[fid] == geom.CYLINDER:
             # A fillet spans less than half a turn and is tangent to two supports.
             if geom.u_span(face) >= math.pi - HALF_TURN_TOL or len(smooth) < 2:

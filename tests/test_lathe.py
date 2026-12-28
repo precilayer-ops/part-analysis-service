@@ -2,11 +2,19 @@
 import math
 
 import pytest
+from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+from OCP.GeomAbs import GeomAbs_Line
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopExp import TopExp
+from OCP.TopoDS import TopoDS
+from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
+from featrec import geom
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
 
@@ -21,6 +29,13 @@ def stepped_shaft_with_bore():
     """Two diameters (20 and 12 mm) along X with a 6 mm blind bore from x=0."""
     shaft = BRepAlgoAPI_Fuse(cyl(0, 10, 30), cyl(30, 6, 20)).Shape()
     return BRepAlgoAPI_Cut(shaft, cyl(-1, 3, 16)).Shape()
+
+
+def split_shaft():
+    """A 20 mm shaft, 30 long, along X, its round in two 180-degree faces."""
+    def half(y):
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), X, gp_Dir(0, y, 0)), 10, 30, math.pi).Shape()
+    return BRepAlgoAPI_Fuse(half(1), half(-1)).Shape()
 
 
 def body(shape):
@@ -122,9 +137,7 @@ def test_turned_part_with_milled_flat():
 def test_shaft_split_into_halves_is_turned():
     # Every surface in two 180-degree faces (as some CAD exports write
     # them): together they go all the way round, so the shaft is turned.
-    def half(x_dir):
-        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), X, x_dir), 10, 30, math.pi).Shape()
-    res = body(BRepAlgoAPI_Fuse(half(gp_Dir(0, 1, 0)), half(gp_Dir(0, -1, 0))).Shape())
+    res = body(split_shaft())
     assert res["type"] == "CNC_LATHE"
     assert len(res["features"]["turnDiameters"]) == 2  # each half listed, as the image does
 
@@ -154,6 +167,47 @@ def test_lug_with_a_round_end_is_milled():
     tail = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline.Wire()).Face(), gp_Vec(12, 0, 0)).Shape()
     lug = BRepAlgoAPI_Cut(BRepAlgoAPI_Fuse(cyl(0, 10, 12), tail).Shape(), cyl(-1, 4, 14)).Shape()
     assert body(lug)["type"] == "CNC_MILLING"
+
+
+def rounded(shape, radius, wanted):
+    """The shape with its straight edges whose middle is `wanted` rounded."""
+    fillet = BRepFilletAPI_MakeFillet(shape)
+    edges = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, edges)
+    for i in range(1, edges.Extent() + 1):
+        edge = TopoDS.Edge_s(edges.FindKey(i))
+        if BRepAdaptor_Curve(edge).GetType() == GeomAbs_Line and wanted(geom.edge_mid(edge)[0]):
+            fillet.Add(radius, edge)
+    return fillet.Shape()
+
+
+def test_split_shaft_with_rounded_slots_stays_turned():
+    # Two slots along the shaft, their mouths rounded: each half runs
+    # smoothly into the rounds, but together they are nearly the whole
+    # round. The rounds are cut with the slots.
+    shaft = split_shaft()
+    for z in (5, -15):
+        shaft = BRepAlgoAPI_Cut(shaft, BRepPrimAPI_MakeBox(gp_Pnt(-1, -1, z), 32, 2, 10).Shape()).Shape()
+    res = body(rounded(shaft, 0.5, lambda p: abs(p.Y()) > 0.9 and abs(p.Z()) > 9))
+    f = res["features"]
+    assert res["type"] == "CNC_LATHE_MILLING"
+    assert f["maximumTurnedState"]["maxDiameter"] == pytest.approx(20, abs=1e-3)
+    assert len(f["prismaticMilling"]) == 2
+    assert [len(p["faceIds"]) for p in f["prismaticMilling"]] == [5, 5]  # floor, walls, rounds
+    assert f["filletChains"] == [] and f["sideMilling"] == []
+    assert res["unrecognized"] == []
+
+
+def test_slot_floor_rounded_into_its_walls_is_not_turned():
+    # A slot across the shaft's end, its floor corners rounded: the floor
+    # faces along the axis, but it is the slot's, not a turned face.
+    tool = rounded(BRepPrimAPI_MakeBox(gp_Pnt(25, -3, -15), 10, 6, 30).Shape(), 1,
+                   lambda p: p.X() < 25.1 and abs(p.Y()) > 2.9)
+    f = body(BRepAlgoAPI_Cut(cyl(0, 10, 30), tool).Shape())["features"]
+    (slot,) = f["prismaticMilling"]
+    assert len(slot["faceIds"]) == 5  # floor, two corners, two walls
+    assert not set(slot["faceIds"]) & set(f["turnFaces"])
+    assert len(f["turnFaces"]) == 3  # the far end, and what is left of the near one
 
 
 def test_plate_with_holes_is_milling():
