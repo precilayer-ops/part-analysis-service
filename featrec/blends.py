@@ -21,7 +21,7 @@ RAIL_RATIO = 1.1  # a chamfer's rails share clearly more boundary than its other
 PARALLEL_TOL = math.radians(0.5)
 SQUARE_TOL = math.radians(1.0)
 EVEN_TOL = math.radians(1.0)  # rail angles this close bevel evenly
-SQUAT = 1.5  # an even convex bevel shorter than this many widths is a flat, not a chamfer
+SQUAT = 1.5  # a convex bevel of a square corner shorter than this many widths is a flat, not a chamfer
 # A strip turning less than this at both rails is a facet of a curve (a
 # wall made of flat strips: the SDK takes them as walls of the pocket they
 # bound). In the reference data such strips turn up to 5.7 degrees, real
@@ -29,6 +29,9 @@ SQUAT = 1.5  # an even convex bevel shorter than this many widths is a flat, not
 FACET = math.radians(8.0)
 SHALLOW = math.radians(30.0)
 FLARE_MIN = math.radians(5.0)  # a flare turns out at least this much (a drafted wall less)
+# A bevel turning less than this at a rail is a flat (in the reference data
+# such flats turn up to 5 degrees, chamfers 5.7 and more).
+BEVEL_MIN = math.radians(5.5)
 QUARTER_TOL = math.radians(1.0)
 # A corner lies on a chamfer's far side within this distance (mm).
 ON_TOL = 1e-4
@@ -329,8 +332,10 @@ def _candidate(aag, fid, chained=()):
             return None
         uneven = True
     width, length = _chamfer_size(aag.face(fid))
-    if (length < SQUAT * width and all(l.kind == CONVEX for _, l in rails)
-            and abs(rails[0][1].angle - rails[1][1].angle) < EVEN_TOL):
+    a, b = (l.angle for _, l in rails)
+    flat = min(a, b) < BEVEL_MIN or length < SQUAT * width and (
+        abs(a - b) < EVEN_TOL or abs(a + b - math.pi / 2) < SQUARE_TOL and _flare_rails(aag, fid) is None)
+    if flat and all(l.kind == CONVEX for _, l in rails):
         return None
     # A corner patch between chamfers (all sides alike) bevels nothing.
     others = [_shared(aag, l) for nb, l in aag.neighbors(fid).items() if nb not in dict(rails)]
@@ -339,13 +344,14 @@ def _candidate(aag, fid, chained=()):
             "sized": bevels or uneven, "sides": [nb for nb, _ in rails]}
 
 
-def recognize_chamfers(aag, exclude):
+def recognize_chamfers(aag, exclude, stock):
     """A chamfer is a plane, partial cone or outer cone whose two longest boundaries
     both meet their neighbors at a sharp convex angle (or a plane stepping
     down between two parallel faces at one such angle), and that is not
     itself one of the two faces a narrower chamfer bevels (in a run of
     faces all at chamfer angles, such as an octagon, the narrow ones are
-    the chamfers)."""
+    the chamfers). A stock face (on the bounding box) running into a round
+    side is the flat a round was cut to, not a chamfer."""
     faces = [f for f in aag.ids() if f not in exclude and (aag.kinds[f] == geom.PLANE or (
         # A full-turn inner cone is a bore's, not a milled chamfer.
         aag.kinds[f] == geom.CONE and (geom.u_span(aag.face(f)) < 2 * math.pi - HALF_TURN_TOL
@@ -357,6 +363,8 @@ def recognize_chamfers(aag, exclude):
         chained = {nb for nb, l in aag.neighbors(f).items() if l.kind == SMOOTH and nb in candidates}
         if f not in candidates and chained and (c := _candidate(aag, f, chained)) is not None:
             candidates[f] = c
+    candidates = {f: c for f, c in candidates.items()
+                  if f not in stock or all(aag.kinds[nb] == geom.PLANE for nb in c["sides"])}
     chamfers, bevelled = {}, set()
     # (a face not measured across, such as the flat end of a boss, goes by its mean width)
     for fid, c in sorted(candidates.items(), key=lambda kv: (
@@ -391,21 +399,16 @@ def recognize_chamfers(aag, exclude):
     return sorted(out, key=lambda c: (group[c["faceIds"][0]], c["faceIds"][0])), set(chamfers)
 
 
-def runs_between(aag, fid):
-    """The two faces a chamfer runs between (its rails), its width and its
-    length."""
-    width, length = _chamfer_size(aag.face(fid))
-    return [nb for nb, _ in _rails(aag, fid)], width, length
-
-
-def uneven_in_chain(aag, fid, chamfer_faces):
-    """Whether the chamfer runs on smoothly into another chamfer and meets
-    its two rails at different angles (a drafted side running round an
-    outline, or a sliver of a chain cut short): the SDK lists no such
-    chamfer as a free flat."""
+def only_in_chain(aag, fid, chamfer_faces):
+    """Whether the chamfer runs on smoothly into another chamfer and either
+    turns an inside corner there (an inner cone) or meets its two rails at
+    different angles (a drafted side running round an outline, or a sliver
+    of a chain cut short): the SDK lists no such chamfer as a free flat."""
     chained = {nb for nb, l in aag.neighbors(fid).items() if l.kind == SMOOTH and nb in chamfer_faces}
     if not chained:
         return False
+    if any(aag.kinds[nb] == geom.CONE and geom.is_internal(aag.face(nb)) for nb in chained):
+        return True
     rails = _rails(aag, fid, chained)
     if len(rails) < 2 or not all(_sharp(l) for _, l in rails):
         rails = _parallel_rails(aag, fid) or rails

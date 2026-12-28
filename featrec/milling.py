@@ -42,7 +42,7 @@ ANG_TOL = 1e-3  # rad
 BOX_TOL = 1e-3  # mm
 AXES = (gp_Vec(1, 0, 0), gp_Vec(0, 1, 0), gp_Vec(0, 0, 1))
 BEVEL = (math.radians(30), math.radians(60))  # concave edge angles that do not join a pocket
-STRIP = 2  # a chamfer at least this many times longer than wide is a strip along its edge
+STUB = 10  # an end wall this many times shorter than the other is a stub, no wall to chamfer
 TANGENT = math.radians(3.0)  # an edge this nearly flat grows a pocket as a smooth one does
 REACH_GRID = 3  # sample points per face side for the reachability test
 REACH_GRID_MAX = 27  # finer grids (x3) are tried while no point lands inside the face
@@ -235,7 +235,7 @@ def json_dir(v):
     return [0 if abs(c) < 1e-9 else round(c, 6) for c in (v.X(), v.Y(), v.Z())]
 
 
-def _on_box(aag, fid, box):
+def on_box(aag, fid, box):
     """True for a plane lying on a side of the bounding box (raw stock face)."""
     pl = BRepAdaptor_Surface(aag.face(fid)).Plane()
     d, o = pl.Axis().Direction(), pl.Location()
@@ -819,24 +819,30 @@ def _turned_edge_rounds(aag, group, turned, free, grouped):
 
 def _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped):
     """Faces a profile cut through the part (one axis, walls only) takes in
-    from its rim, cut with its walls: chamfer strips running along its axis
-    from one of its walls, and outer rounds along it that one of its walls
-    runs smoothly into; every other side of them on the stock or a pocket."""
+    from its rim, cut with its walls: chamfers running along its axis at its
+    mouth, beside the shorter of its two end walls (or either when they
+    match), and outer rounds along it that one of its walls runs smoothly
+    into, every other side of them on the stock or a pocket."""
     configs = pocket["configurations"]
     if len(configs) != 1 or configs[0]["bottomFaces"] or configs[0]["axis"] is None:
         return set()
     axis = gp_Vec(*configs[0]["axis"])
+    # The end walls (where the walls go on into faces outside the cut), by length.
+    ends = {w["faceId"]: w["contourLength"] for w in configs[0]["walls"] if any(
+        nb not in group and _parallel(aag, nb, axis) for nb in aag.neighbors(w["faceId"]))}
     out = set()
     for c in sorted({nb for f in group for nb in aag.neighbors(f)} & free):
         links = aag.neighbors(c)
-        if not _parallel(aag, c, axis) or not all(nb in grouped or nb in stock for nb in links):
+        if not _parallel(aag, c, axis):
             continue
         if c in chamfer_faces and aag.kinds[c] == geom.PLANE:
-            rails, width, length = blends.runs_between(aag, c)
-            if length >= STRIP * width and any(r in group for r in rails):
+            if any(f in links and all(length < other + BOX_TOL and other < STUB * length
+                                      for g, other in ends.items() if g != f)
+                   for f, length in ends.items()):
                 out.add(c)
-        elif aag.kinds[c] == geom.CYLINDER and not geom.is_internal(aag.face(c)) and any(
-                nb in group and link.kind == SMOOTH for nb, link in links.items()):
+        elif (aag.kinds[c] == geom.CYLINDER and not geom.is_internal(aag.face(c))
+              and all(nb in grouped or nb in stock for nb in links)
+              and any(nb in group and link.kind == SMOOTH for nb, link in links.items())):
             out.add(c)
     return out
 
@@ -853,7 +859,7 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
     # never a pocket face, so it does not join the pockets it touches.
     cand = {f for f in aag.ids() if f not in exclude
             and not (aag.kinds[f] == geom.TORUS and blends.convex(aag.face(f))) and not blends.outer_corner(aag, f)}
-    stock = {f for f in cand if aag.kinds[f] == geom.PLANE and _on_box(aag, f, box)}
+    stock = {f for f in cand if aag.kinds[f] == geom.PLANE and on_box(aag, f, box)}
     rays = Rays(aag)
 
     def grouping(faces):
@@ -929,7 +935,7 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
 
     free_flat, side = [], []
     for f in sorted(cand - owned - blocked):
-        if f in chamfer_faces and (_on_inner_loop(aag, f) or blends.uneven_in_chain(aag, f, chamfer_faces)):
+        if f in chamfer_faces and (_on_inner_loop(aag, f) or blends.only_in_chain(aag, f, chamfer_faces)):
             continue
         concave = {nb: link for nb, link in aag.neighbors(f).items() if link.kind == CONCAVE}
         if aag.kinds[f] == geom.PLANE and not concave:

@@ -128,6 +128,23 @@ def test_dovetail_groove_in_a_bore_counts_with_it():
     assert len(bored) == 5  # two bore walls, the groove floor and its two cones
 
 
+def test_stepped_pin_in_a_face_groove_counts_with_the_bore():
+    # A 40 mm shaft with a 20 mm counterbore in its end, a grooved 8 mm pin
+    # standing in it and out of the shaft: as the SDK takes them, the pin's
+    # faces are the bore's.
+    outline = BRepBuilderAPI_MakePolygon()
+    for r, x in ((0, -10), (4, -10), (4, -8), (3, -8), (3, -7), (4, -7), (4, 10), (10, 10), (10, 0),
+                 (20, 0), (20, 30), (0, 30)):
+        outline.Add(gp_Pnt(x, r, 0))
+    outline.Close()
+    profile = BRepBuilderAPI_MakeFace(outline.Wire()).Face()
+    f = body(BRepPrimAPI_MakeRevol(profile, gp_Ax1(gp_Pnt(0, 0, 0), X)).Shape())["features"]
+    assert len(f["turnDiameters"]) == 1
+    assert len(f["turnFaces"]) == 2  # the shaft's two ends
+    (bore,) = f["bores"]
+    assert len(bore["boreDiameters"]) == 4 and len(bore["boreFaces"]) == 4
+
+
 def test_turned_part_with_milled_flat():
     flat = BRepPrimAPI_MakeBox(gp_Pnt(5, 8, -20), 20, 10, 40).Shape()
     res = body(BRepAlgoAPI_Cut(stepped_shaft_with_bore(), flat).Shape())

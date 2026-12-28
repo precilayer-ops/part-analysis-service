@@ -40,8 +40,9 @@ def inspect_body(solid):
     body_type, lathe_features, turned, profile, obstructions = lathe.analyze(aag, meshes)
     hole_list, used = holes.recognize(aag, turned)
     used |= turned
-    chamfers, chamfer_faces = blends.recognize_chamfers(aag, used)
     box = summary.bounding_box(solid)
+    stock = {f for f in aag.ids() if aag.kinds[f] == geom.PLANE and milling.on_box(aag, f, box)}
+    chamfers, chamfer_faces = blends.recognize_chamfers(aag, used, stock)
     milling_features, pocket_faces = milling.recognize(aag, box, used, chamfer_faces,
                                                        lathe_features.get("mainTurningAxis"))
     # Corner blends inside pockets belong to the pocket, not to a fillet chain.

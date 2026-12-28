@@ -137,6 +137,14 @@ def test_two_separate_holes():
     assert sorted(h["bores"][0]["diameter"] for h in holes) == pytest.approx([6, 8])
 
 
+def test_hole_across_a_crossing_bore_is_one_hole():
+    crossing = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-1, 20, 10), gp_Dir(1, 0, 0)), 5, 62).Shape()
+    holes = body(cut(cut(box(), crossing), drill(30, 20, 20, 2, 25)))["features"]["holes"]
+    assert sorted(len(h["faceIds"]) for h in holes) == [1, 2]
+    (bore,) = next(h["bores"] for h in holes if len(h["faceIds"]) == 2)
+    assert bore["diameter"] == pytest.approx(4) and bore["depth"] == pytest.approx(20, abs=1e-3)
+
+
 def test_shaft_is_not_a_hole():
     boss = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 20, 20), gp_Dir(0, 0, 1)), 5, 10).Shape()
     res = body(BRepAlgoAPI_Fuse(box(), boss).Shape())
@@ -193,16 +201,20 @@ def test_chamfered_corners_of_a_bar():
     assert all(c["maxWidth"] == pytest.approx(math.sqrt(2), abs=1e-3) for c in chains)
 
 
-def test_uneven_bevel():
-    # A 10 degree bevel across a short block: its longest sides are the block's
-    # ends, so it is found by its two parallel rails (10 + 80 = 90 degrees).
-    tan = math.tan(math.radians(10))
-    pts = [(0, 0), (40, 0), (40, 20), (15, 20), (0, 20 - 15 * tan)]
+def bevelled_block(width, degrees):
+    """A 40 x 20 mm block with a bevel 15 mm long across its top corner."""
+    pts = [(0, 0), (40, 0), (40, 20), (15, 20), (0, 20 - 15 * math.tan(math.radians(degrees)))]
     wire = BRepBuilderAPI_MakePolygon()
     for y, z in pts + pts[:1]:
         wire.Add(gp_Pnt(0, y, z))
     profile = BRepBuilderAPI_MakeFace(wire.Wire()).Face()
-    res = body(BRepPrimAPI_MakePrism(profile, gp_Vec(10, 0, 0)).Shape())
+    return BRepPrimAPI_MakePrism(profile, gp_Vec(width, 0, 0)).Shape()
+
+
+def test_uneven_bevel():
+    # A 10 degree bevel across a short block: its longest sides are the block's
+    # ends, so it is found by its two parallel rails (10 + 80 = 90 degrees).
+    res = body(bevelled_block(10, 10))
     (chain,) = res["features"]["chamferChains"]
     # As the SDK measures: length along the longest side, width across.
     assert chain["totalLength"] == pytest.approx(15 / math.cos(math.radians(10)), abs=1e-3)
@@ -233,6 +245,22 @@ def test_squat_bevel_is_a_flat():
     f = body(mk.Shape())["features"]
     assert f["chamferChains"] == []
     assert len(f["freeFlat"]) == 7 and not any(x["isChamfer"] for x in f["freeFlat"])
+
+
+@pytest.mark.parametrize("width, degrees", [(14, 10), (10, 4)])
+def test_squat_or_slight_uneven_bevel_is_a_flat(width, degrees):
+    f = body(bevelled_block(width, degrees))["features"]
+    assert f["chamferChains"] == []
+    assert len(f["freeFlat"]) == 7
+
+
+def test_flat_cut_on_a_round_end_is_no_chamfer():
+    # A block's round end (15 mm radius) cut to a flat on the bounding box:
+    # the flat meets the round at 37 degrees on both sides.
+    end = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(40, 15, 0), gp_Dir(0, 0, 1)), 15, 60).Shape()
+    lug = BRepAlgoAPI_Fuse(box(40, 30, 60), end).Shape()
+    f = body(cut(lug, BRepPrimAPI_MakeBox(gp_Pnt(52, -1, -1), 10, 32, 62).Shape()))["features"]
+    assert f["chamferChains"] == []
 
 
 def test_strips_of_a_faceted_wall_are_no_chamfers():

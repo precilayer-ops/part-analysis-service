@@ -167,21 +167,36 @@ def _internal(aag, fid, loc, direction):
     return radial.Subtracted(dv.Multiplied(radial.Dot(dv))).Dot(n) < 0
 
 
+def _runs(aag, faces):
+    """Connected groups of the faces."""
+    seen = set()
+    for start in sorted(faces):
+        if start in seen:
+            continue
+        run, stack = set(), [start]
+        while stack:
+            f = stack.pop()
+            if f not in run:
+                run.add(f)
+                stack += [nb for nb in aag.neighbors(f) if nb in faces]
+        seen |= run
+        yield run
+
+
 def _face_groove_walls(aag, loc, direction, cats, internal, z_lo, z_hi):
-    """Outward-facing faces reaching an end of the part inside a bore wall
-    (the inner wall of a groove in an end face): the SDK counts them with
-    the bore. (Inside a bore away from the ends they stay turned, unless
-    bore walls are all they meet: see _enclosed_runs.)"""
+    """Outward-facing faces of a run of turned faces reaching an end of the
+    part inside a bore wall (a pin or tube standing in a groove in an end
+    face, with all its steps): the SDK counts them with the bore. (Inside a
+    bore away from the ends they stay turned, unless bore walls are all
+    they meet: see _enclosed_runs.)"""
     walls = [radial_extent(aag, loc, direction, [g]) for g in internal]
     out = set()
-    for f, c in cats.items():
-        if c == "face" or f in internal:
-            continue
-        r, z0, z1 = radial_extent(aag, loc, direction, [f])
-        if min(abs(z0 - z_lo), abs(z1 - z_hi)) > 1e-3:
-            continue
-        if any(rg > r + 1e-6 and min(z1, b) - max(z0, a) > 1e-6 for rg, a, b in walls):
-            out.add(f)
+    for run in _runs(aag, cats.keys() - internal):
+        run = {f for f in run if cats[f] != "face"}
+        r, z0, z1 = radial_extent(aag, loc, direction, run)
+        if min(abs(z0 - z_lo), abs(z1 - z_hi)) < 1e-3 and any(
+                rg > r + 1e-6 and min(z1, b) - max(z0, a) > 1e-6 for rg, a, b in walls):
+            out |= run
     return out
 
 
@@ -190,20 +205,8 @@ def _enclosed_runs(aag, cats, internal):
     nothing but bore walls (a ring stepping inside a bore): the SDK counts
     them with the bore."""
     rest = {f for f, c in cats.items() if c != "face" and f not in internal}
-    out, seen = set(), set()
-    for start in sorted(rest):
-        if start in seen:
-            continue
-        run, stack = set(), [start]
-        while stack:
-            f = stack.pop()
-            if f not in run:
-                run.add(f)
-                stack += [nb for nb in aag.neighbors(f) if nb in rest]
-        seen |= run
-        if all(nb in internal for f in run for nb in aag.neighbors(f) if nb not in run):
-            out |= run
-    return out
+    return {f for run in _runs(aag, rest)
+            if all(nb in internal for g in run for nb in aag.neighbors(g) if nb not in run) for f in run}
 
 
 def _split_planes(aag, cats, internal):

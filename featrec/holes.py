@@ -92,6 +92,16 @@ def _breaks_into_next(aag, fid):
         for nb, l in links.items())
 
 
+def _across(aag, fid, cands):
+    """The candidate cylinders of the same radius met by a cylinder this one
+    runs into: the same hole going on across a crossing bore or groove."""
+    if aag.kinds[fid] != geom.CYLINDER:
+        return set()
+    return {x for nb in aag.neighbors(fid) if aag.kinds[nb] == geom.CYLINDER
+            for x in aag.neighbors(nb) if x != fid and x in cands and aag.kinds[x] == geom.CYLINDER
+            and abs(cands[x][2] - cands[fid][2]) < RADIUS_TOL}
+
+
 def _group(aag, cands):
     """Connected components of coaxial candidate faces. Steps connect through
     planar rings bounded only by candidates (counterbore floors: met
@@ -129,6 +139,17 @@ def _closes_full_turn(aag, comp, cands):
             key = round(cands[f][2] / RADIUS_TOL)
             by_radius[key] = by_radius.get(key, 0) + geom.u_span(aag.face(f))
     return any(span >= 2 * math.pi - FULL_TURN_TOL for span in by_radius.values())
+
+
+def _join_across(aag, groups, cands):
+    """Holes with coaxial bores of one radius on either side of a bore or
+    groove crossing them are one hole."""
+    out = []
+    for group in groups:
+        near = {x for f in group for x in _across(aag, f, cands) if geom.collinear(cands[f], cands[x])}
+        parts = [g for g in out if near & set(g)]
+        out = [g for g in out if g not in parts] + [sum(parts, group)]
+    return out
 
 
 def _radius(p, loc, dv):
@@ -179,9 +200,8 @@ def recognize(aag, exclude=frozenset()):
     bore below it) leaves the hole not fully recognized."""
     cands = _candidates(aag, exclude)
     holes, used = [], set()
-    for comp in _group(aag, cands):
-        if not _closes_full_turn(aag, comp, cands):
-            continue
+    groups = [g for g in _group(aag, cands) if _closes_full_turn(aag, g, cands)]
+    for comp in _join_across(aag, groups, cands):
         loc, direction, _ = cands[comp[0]]
         dv = gp_Vec(direction)
         diameters = {}
@@ -240,12 +260,14 @@ def recognize(aag, exclude=frozenset()):
             bottom = {"faceIds": planes, "axis": out, "bottomAngle": 180, "depth": 0}
         bottom_faces = set(bottom["faceIds"]) if bottom else set()
 
-        # Cylinders of the same diameter that meet along the axis form one segment.
+        # Cylinders of the same diameter that meet along the axis, or across a
+        # bore crossing them, form one segment.
         segments = []
         for f in sorted((f for f in comp if aag.kinds[f] == geom.CYLINDER), key=lambda f: span[f]):
             d = diameters[f][0]
             seg = next((s for s in segments if abs(s["diameter"] - d) < 2 * RADIUS_TOL
-                        and span[f][0] <= s["far"] + 1e-3 and span[f][1] >= s["near"] - 1e-3), None)
+                        and (span[f][0] <= s["far"] + 1e-3 and span[f][1] >= s["near"] - 1e-3
+                             or _across(aag, f, cands) & set(s["faceIds"]))), None)
             if seg is None:
                 segments.append({"faceIds": [f], "diameter": d, "near": span[f][0], "far": span[f][1]})
             else:

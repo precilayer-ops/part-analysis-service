@@ -214,6 +214,29 @@ def test_narrow_slit_mouth_joins_its_pocket():
         [[1, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
 
 
+def test_chamfer_joins_an_open_cut_beside_its_shorter_wall():
+    # A round-ended slot open at the +x side, one wall 30 mm long and the
+    # other 20, both mouths chamfered: the SDK cuts only the shorter wall's
+    # chamfer with it.
+    plate = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 10), box(50, 20, -1, 11, 21, 12)).Shape()
+    plate = BRepAlgoAPI_Cut(plate, stadium(30, 70, 20, 4, -1, 11)).Shape()
+    f = features(chamfer(plate, 1, lambda p: p.X() > 49.99 and 15.99 < p.Y() < 24.01))
+    (pocket,) = f["prismaticMilling"]
+    assert len(pocket["faceIds"]) == 4  # the round end, two walls and a chamfer
+    (flat,) = [x for x in f["freeFlat"] if x["isChamfer"]]
+    assert flat["normalAxis"][1] > 0  # the longer wall's, below the slot
+    assert flat["faceId"] not in pocket["faceIds"]
+
+
+def test_chamfers_round_an_inside_corner_are_no_free_flats():
+    # An L-shaped plate with its inside corner rounded and chamfered.
+    plate = BRepAlgoAPI_Cut(box(0, 0, 0, 40, 40, 10), box(20, 20, -1, 21, 21, 12)).Shape()
+    plate = round_edges(plate, 3, lambda p: abs(p.X() - 20) < 0.01 and abs(p.Y() - 20) < 0.01)
+    f = features(chamfer(plate, 1, lambda p: p.Z() > 9.99 and p.X() > 19.99 and p.Y() > 19.99))
+    assert len(f["chamferChains"]) == 3
+    assert not any(x["isChamfer"] for x in f["freeFlat"])
+
+
 def stadium(x0, x1, y, r, z0, z1):
     """A slot with round ends (centres x0 and x1, half width r) from z0 to z1."""
     body = box(x0, y - r, z0, x1 - x0, 2 * r, z1 - z0)
