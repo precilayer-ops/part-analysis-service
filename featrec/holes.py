@@ -72,9 +72,24 @@ def _candidates(aag, exclude):
     for fid in aag.ids():
         if fid not in exclude and aag.kinds[fid] in (geom.CYLINDER, geom.CONE):
             face = aag.face(fid)
-            if geom.is_internal(face):
+            if geom.is_internal(face) and not _breaks_into_next(aag, fid):
                 out[fid] = geom.axis_of(face)
     return out
+
+
+def _breaks_into_next(aag, fid):
+    """A counterbore wall that breaks into the one beside it over a floor
+    they share: the two are one pocket."""
+    if aag.kinds[fid] != geom.CYLINDER:
+        return False
+    links = aag.neighbors(fid)
+    floors = {nb for nb, l in links.items() if l.kind == CONCAVE and aag.kinds[nb] == geom.PLANE}
+    axis = geom.axis_of(aag.face(fid))
+    return any(
+        l.kind == CONVEX and aag.kinds[nb] == geom.CYLINDER and geom.is_internal(aag.face(nb))
+        and geom.axis_of(aag.face(nb))[1].IsParallel(axis[1], RADIUS_TOL)
+        and any(f in floors and k.kind == CONCAVE for f, k in aag.neighbors(nb).items())
+        for nb, l in links.items())
 
 
 def _group(aag, cands):

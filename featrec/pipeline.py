@@ -46,11 +46,12 @@ def inspect_body(solid):
                                                        lathe_features.get("mainTurningAxis"))
     # Corner blends inside pockets belong to the pocket, not to a fillet chain.
     fillets, _ = blends.recognize_fillets(aag, used | pocket_faces)
-    # A pocket with a freeform face is beyond 2.5-axis pocket recognition: it
-    # still counts, but its faces are also unrecognized, so the app sends the
-    # part for review (as it does when the SDK gives up on a pocket).
+    # A pocket with a freeform face no straight cut makes is beyond 2.5-axis
+    # pocket recognition: it still counts, but its faces are also
+    # unrecognized, so the app sends the part for review (as it does when the
+    # SDK gives up on a pocket).
     uncertain = {f for p in milling_features["prismaticMilling"]
-                 if any(aag.kinds[g] == geom.FREEFORM for g in p["faceIds"]) for f in p["faceIds"]}
+                 if milling.beyond_axes(aag, p) for f in p["faceIds"]}
     milled_faces = []
     if body_type == "CNC_MILLING":
         milling_features["shafts"] = milling.recognize_shafts(aag)

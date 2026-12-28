@@ -32,6 +32,7 @@ class AAG:
         self.n = self.face_map.Extent()
         self.kinds = {i: geom.surface_kind(self.face(i)) for i in self.ids()}
         self.links = {i: {} for i in self.ids()}
+        self._sweeps = {}
         self._build()
 
     def ids(self):
@@ -45,6 +46,12 @@ class AAG:
 
     def neighbors(self, fid):
         return self.links[fid]
+
+    def sweep(self, fid):
+        """geom.sweep of a freeform face, worked out once."""
+        if fid not in self._sweeps:
+            self._sweeps[fid] = geom.sweep(self.face(fid))
+        return self._sweeps[fid]
 
     def _oriented_edge(self, face, edge):
         exp = TopExp_Explorer(face, TopAbs_EDGE)

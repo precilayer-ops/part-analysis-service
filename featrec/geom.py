@@ -1,6 +1,7 @@
 """Low-level OCCT helpers shared by the recognizers."""
 import math
 
+import numpy as np
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepGProp import BRepGProp
@@ -10,6 +11,10 @@ from OCP.GeomAbs import (GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane,
                          GeomAbs_Sphere, GeomAbs_Torus)
 from OCP.TopAbs import TopAbs_REVERSED
 from OCP.gp import gp_Pnt, gp_Vec
+
+SAMPLES = (0.05, 0.35, 0.65, 0.95)  # of a face's u and v ranges
+SWEEP_TOL = 1e-3
+ROLL_TOL, ROLL_STRAY = 0.01, 0.1  # of the curvature: most points, and any point
 
 PLANE, CYLINDER, CONE, SPHERE, TORUS, FREEFORM = (
     "plane", "cylinder", "cone", "sphere", "torus", "freeform")
@@ -107,6 +112,51 @@ def is_internal(face):
     dv = gp_Vec(d)
     radial.Subtract(dv.Multiplied(radial.Dot(dv)))
     return radial.Dot(n) < 0
+
+
+def _curvature_samples(face):
+    """(outward normal, smallest and largest curvature) at points spread over
+    the face; a curvature is positive where the face curves inwards."""
+    surf = BRepAdaptor_Surface(face)
+    u0, u1, v0, v1 = surf.FirstUParameter(), surf.LastUParameter(), surf.FirstVParameter(), surf.LastVParameter()
+    turn = -1 if face.Orientation() == TopAbs_REVERSED else 1
+    out = []
+    for a in SAMPLES:
+        for b in SAMPLES:
+            props = BRepLProp_SLProps(surf, u0 + a * (u1 - u0), v0 + b * (v1 - v0), 2, 1e-6)
+            if not props.IsNormalDefined() or not props.IsCurvatureDefined():
+                continue
+            n = props.Normal()
+            curvatures = sorted((turn * props.MinCurvature(), turn * props.MaxCurvature()))
+            out.append(((turn * n.X(), turn * n.Y(), turn * n.Z()), *curvatures))
+    return out
+
+
+def sweep(face):
+    """For a freeform face that is a curve swept along a straight line:
+    (direction, tightest inside curvature, None where it only curves
+    outwards); None for any other face."""
+    samples = _curvature_samples(face)
+    if len(samples) < 3:
+        return None
+    _, sizes, directions = np.linalg.svd([n for n, _, _ in samples], full_matrices=False)
+    # Square to every normal; a face too flat to tell has no direction.
+    if sizes[2] > SWEEP_TOL * sizes[0] or sizes[1] < 10 * SWEEP_TOL * sizes[0]:
+        return None
+    inside = max(high for _, _, high in samples)
+    return gp_Vec(*map(float, directions[2])), inside if inside > SWEEP_TOL else None
+
+
+def rolled(face, radius):
+    """Whether a face is the track of a ball of this radius: curved at 1 /
+    radius, one way, all over (but for a few points in its corners, where a
+    spline strays). "in" for a fillet, "out" for a round, else None."""
+    samples = _curvature_samples(face)
+    for way, sign in (("in", 1), ("out", -1)):
+        off = [min(abs(sign * c * radius - 1) for c in cs) for _, *cs in samples]
+        if off and max(off) < ROLL_STRAY and sum(d < ROLL_TOL for d in off) >= 0.75 * len(off):
+            return way
+    return None
 
 
 def u_span(face):

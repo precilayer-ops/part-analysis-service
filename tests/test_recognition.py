@@ -6,14 +6,20 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
-                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeWire)
+                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeWire,
+                                BRepBuilderAPI_NurbsConvert)
+from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone,
                              BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere)
+from OCP.GeomAPI import GeomAPI_PointsToBSpline
+from OCP.TColgp import TColgp_Array1OfPnt
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Vec
 
+from featrec import geom
+from featrec.aag import AAG
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
 
@@ -343,6 +349,105 @@ def test_rounded_mouth_of_a_closed_opening_is_fillets():
     (slot,) = f["prismaticMilling"]
     assert len(slot["faceIds"]) == 8
     assert len(f["filletChains"]) == 8  # four along the walls, four round the corners
+    assert f["sideMilling"] == []  # (no tool passes along them)
+
+
+def test_chamfer_that_stops_short_makes_a_step():
+    # A chamfer along half an edge ends in a small face square to it.
+    wedge = BRepBuilderAPI_MakePolygon(gp_Pnt(-1, -1, 21), gp_Pnt(-1, 4, 21), gp_Pnt(-1, -1, 16), True)
+    wedge = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wedge.Wire()).Face(), gp_Vec(31, 0, 0)).Shape()
+    res = body(cut(box(), wedge))
+    f = res["features"]
+    assert len(f["chamferChains"]) == 1
+    (step,) = f["shoulders"]
+    assert [s["faceId"] for s in step["primary"]["faces"]] == f["chamferChains"][0]["faceIds"]
+    assert len(step["secondary"]["faces"]) == 1
+    assert res["unrecognized"] == []
+
+
+def _wavy(z, height, scale=1.0):
+    """A prism whose outline is three straight sides and a spline, 24 x 14;
+    with a scale other than 1 its top is that much smaller."""
+    def outline(z, k):
+        def p(x, y):
+            return gp_Pnt(30 + k * (x - 30), 20 + k * (y - 20), z)
+        points = TColgp_Array1OfPnt(1, 5)
+        for i, (x, y) in enumerate(((18, 27), (24, 25), (30, 28), (36, 25), (42, 27)), 1):
+            points.SetValue(i, p(x, y))
+        wire = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(points).Curve()).Edge())
+        for a, b in (((42, 27), (42, 13)), ((42, 13), (18, 13)), ((18, 13), (18, 27))):
+            wire.Add(BRepBuilderAPI_MakeEdge(p(*a), p(*b)).Edge())
+        return wire.Wire()
+    if scale == 1.0:
+        return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline(z, 1)).Face(), gp_Vec(0, 0, height)).Shape()
+    loft = BRepOffsetAPI_ThruSections(True, True)
+    loft.AddWire(outline(z, 1))
+    loft.AddWire(outline(z + height, scale))
+    return loft.Shape()
+
+
+def test_spline_wall_of_a_pocket():
+    res = body(cut(box(), _wavy(10, 11)))
+    (pocket,) = res["features"]["prismaticMilling"]
+    assert len(pocket["faceIds"]) == 5
+    (config,) = pocket["configurations"]
+    assert len(config["walls"]) == 4
+    (spline,) = [w for w in config["walls"] if w["maxConcaveCurvature"] is not None]
+    assert spline["accessibleSideMillingAxes"] == [[0, 0, 1]] and spline["maxHeight"] == pytest.approx(10)
+    assert res["unrecognized"] == []
+    assert res["summary"]["num3dMilledFaces"] == 0
+
+
+def test_pocket_with_a_tapering_spline_wall_goes_for_review():
+    # No straight cut makes the wall.
+    res = body(cut(box(), _wavy(10, 11, 1.2)))
+    assert res["unrecognized"] != []
+
+
+def test_spline_side_of_a_plate_is_side_milled():
+    res = body(_wavy(0, 10))
+    assert len(res["features"]["sideMilling"]) == 1
+    assert res["unrecognized"] == []
+
+
+def test_chamfered_rim_of_a_boss():
+    boss = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 20, 20), gp_Dir(0, 0, 1)), 6, 8).Shape()
+    rim = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(30, 20, 28), gp_Dir(0, 0, 1)), 6, 5, 1).Shape()
+    res = body(BRepAlgoAPI_Fuse(BRepAlgoAPI_Fuse(box(), boss).Shape(), rim).Shape())
+    (chain,) = res["features"]["chamferChains"]
+    assert chain["maxWidth"] == pytest.approx(math.sqrt(2), abs=1e-3)
+    assert chain["totalLength"] == pytest.approx(2 * math.pi * 6, abs=1e-3)
+    assert res["unrecognized"] == []
+
+
+def test_overlapping_counterbores_are_one_pocket():
+    bores = BRepAlgoAPI_Fuse(drill(25, 20, 20, 6, 5), drill(35, 20, 20, 6, 5))
+    bores.SimplifyResult()
+    shape = cut(box(), bores.Shape())
+    for x in (25, 35):
+        shape = cut(shape, drill(x, 20, 20, 2.5, 25))
+    res = body(shape)
+    assert [len(h["faceIds"]) for h in res["features"]["holes"]] == [1, 1]
+    (pocket,) = res["features"]["prismaticMilling"]
+    assert [len(c["bottomFaces"]) for c in pocket["configurations"]] == [1]
+    assert res["unrecognized"] == []
+
+
+def test_spline_patch_rolled_with_a_ball():
+    # The rounded rim of a disc as a spline: the track of a 2 mm ball, not
+    # of a 3 mm one.
+    disc = BRepPrimAPI_MakeCylinder(10, 8).Shape()
+    fillet = BRepFilletAPI_MakeFillet(disc)
+    for edge in all_edges(disc):
+        if BRepAdaptor_Curve(edge).IsClosed():
+            fillet.Add(2, edge)
+    solid = extract_solids(fillet.Shape())[0]
+    aag = AAG(solid)
+    rim = next(aag.face(f) for f in aag.ids() if aag.kinds[f] == geom.TORUS)
+    patch = TopoDS.Face_s(BRepBuilderAPI_NurbsConvert(rim).Shape())
+    assert geom.surface_kind(patch) == geom.FREEFORM
+    assert geom.rolled(patch, 2) == "out"
+    assert geom.rolled(patch, 3) is None
 
 
 def _is_vertical(a, b):

@@ -53,6 +53,37 @@ def _blend_shape(face):
     return None, 0.0, 0.0, ()
 
 
+def corner_patch(aag, fid):
+    """For a freeform face where fillets meet (a corner patch, rolled with
+    the same ball as a round it runs into): (radius, whether it is an outer
+    round); None for any other face."""
+    if aag.kinds[fid] != geom.FREEFORM:
+        return None
+    smooth = [nb for nb, l in aag.neighbors(fid).items() if l.kind == SMOOTH]
+    if len(smooth) < 2:
+        return None
+    for radius in sorted({geom.axis_of(aag.face(nb))[2] for nb in smooth if aag.kinds[nb] == geom.CYLINDER}):
+        way = geom.rolled(aag.face(fid), radius)
+        if way is not None:
+            return radius, way == "out"
+    return None
+
+
+def outer_corner(aag, fid):
+    """Whether the face is a corner patch of outer rounds: a fillet of its
+    own, not part of a pocket (one between two inside corners is the
+    pocket's)."""
+    patch = corner_patch(aag, fid)
+    return patch is not None and patch[1] and sum(
+        l.kind == SMOOTH and aag.kinds[nb] == geom.CYLINDER and geom.is_internal(aag.face(nb))
+        for nb, l in aag.neighbors(fid).items()) < 2
+
+
+def _patch_record(fid, patch):
+    # (the SDK gives a freeform patch no length)
+    return {"faceIds": [fid], "totalLength": 0.0, "radius": patch[0], "convex": patch[1], "contourLength": 0.0}
+
+
 def convex(face):
     """A round (material inside the blend's curvature), not a concave fillet."""
     surf = BRepAdaptor_Surface(face)
@@ -101,9 +132,18 @@ def _vertices(face):
     return [seen.FindKey(i) for i in range(1, seen.Extent() + 1)]
 
 
+def is_edge_round(aag, fid):
+    """Whether a cylinder rounds an edge: less than half a turn, tangent to
+    two supports."""
+    return (geom.u_span(aag.face(fid)) < math.pi - HALF_TURN_TOL
+            and sum(l.kind == SMOOTH for l in aag.neighbors(fid).values()) >= 2)
+
+
 def recognize_fillets(aag, exclude):
     blends = {}
     for fid in aag.ids():
+        if fid not in exclude and (patch := corner_patch(aag, fid)) is not None:
+            blends[fid] = _patch_record(fid, patch)
         if fid in exclude or aag.kinds[fid] not in (geom.CYLINDER, geom.TORUS, geom.SPHERE):
             continue
         face = aag.face(fid)
@@ -112,8 +152,7 @@ def recognize_fillets(aag, exclude):
         if aag.kinds[fid] == geom.SPHERE and all(aag.kinds[nb] == geom.SPHERE for nb in smooth):
             continue  # a ball standing on a face, not a blend
         if aag.kinds[fid] == geom.CYLINDER:
-            # A fillet spans less than half a turn and is tangent to two supports.
-            if geom.u_span(face) >= math.pi - HALF_TURN_TOL or len(smooth) < 2:
+            if not is_edge_round(aag, fid):
                 continue
             # A concave corner whose ends only meet cap faces convexly runs the
             # full height of a pocket wall: a milled wall corner, not a fillet.
@@ -136,7 +175,10 @@ def recognize_fillets(aag, exclude):
 
 def fillet(aag, fid):
     """A blend face as a fillet chain of its own (None if the face is not a
-    cylinder, torus or sphere blend)."""
+    cylinder, torus or sphere blend, or a freeform corner patch)."""
+    patch = corner_patch(aag, fid)
+    if patch is not None:
+        return _patch_record(fid, patch)
     if aag.kinds[fid] not in (geom.CYLINDER, geom.TORUS, geom.SPHERE):
         return None
     face = aag.face(fid)
@@ -298,15 +340,16 @@ def _candidate(aag, fid, chained=()):
 
 
 def recognize_chamfers(aag, exclude):
-    """A chamfer is a plane or partial cone whose two longest boundaries
+    """A chamfer is a plane, partial cone or outer cone whose two longest boundaries
     both meet their neighbors at a sharp convex angle (or a plane stepping
     down between two parallel faces at one such angle), and that is not
     itself one of the two faces a narrower chamfer bevels (in a run of
     faces all at chamfer angles, such as an octagon, the narrow ones are
     the chamfers)."""
     faces = [f for f in aag.ids() if f not in exclude and (aag.kinds[f] == geom.PLANE or (
-        # Full-turn cones are turned features, not milled chamfers.
-        aag.kinds[f] == geom.CONE and geom.u_span(aag.face(f)) < 2 * math.pi - HALF_TURN_TOL))]
+        # A full-turn inner cone is a bore's, not a milled chamfer.
+        aag.kinds[f] == geom.CONE and (geom.u_span(aag.face(f)) < 2 * math.pi - HALF_TURN_TOL
+                                       or not geom.is_internal(aag.face(f)))))]
     candidates = {f: c for f in faces if (c := _candidate(aag, f)) is not None}
     for f in faces:
         # A chain of chamfers going on round a corner into a face cut short
@@ -315,7 +358,9 @@ def recognize_chamfers(aag, exclude):
         if f not in candidates and chained and (c := _candidate(aag, f, chained)) is not None:
             candidates[f] = c
     chamfers, bevelled = {}, set()
-    for fid, c in sorted(candidates.items(), key=lambda kv: (kv[1]["width"], kv[0])):
+    # (a face not measured across, such as the flat end of a boss, goes by its mean width)
+    for fid, c in sorted(candidates.items(), key=lambda kv: (
+            kv[1]["width"] or geom.face_area(aag.face(kv[0])) / kv[1]["length"], kv[0])):
         if fid not in bevelled:
             chamfers[fid] = c
             bevelled.update(c["rails"])

@@ -48,13 +48,11 @@ def compute(solid, aag, box):
     BRepGProp.VolumeProperties_s(solid, vol)
 
     face_areas = [geom.face_area(aag.face(i)) for i in aag.ids()]
-    # Assumption: "3D milled" faces are freeform (non-analytic) surfaces.
-    freeform = [i for i in aag.ids() if aag.kinds[i] == geom.FREEFORM]
     return {
         "numVertices": _count(solid, TopAbs_VERTEX).Extent(),
         "numEdges": edges.Extent(),
         "numFaces": _count(solid, TopAbs_FACE).Extent(),
-        "num3dMilledFaces": len(freeform),
+        "num3dMilledFaces": 0,  # (0 in every SDK output, freeform faces or not)
         "numSolids": _count(solid, TopAbs_SOLID).Extent(),
         "bboxDx": xmax - xmin,
         "bboxDy": ymax - ymin,
@@ -62,7 +60,7 @@ def compute(solid, aag, box):
         "totalEdgeLength": sum(geom.edge_length(edges.FindKey(i))
                                for i in range(1, edges.Extent() + 1)),
         "totalFaceArea": sum(face_areas),
-        "total3dFaceArea": sum(face_areas[i - 1] for i in freeform),
+        "total3dFaceArea": 0.0,
         "totalVolume": abs(vol.Mass()),
         "faceAreas": face_areas,
     }

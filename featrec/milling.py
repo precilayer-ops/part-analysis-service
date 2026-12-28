@@ -9,7 +9,8 @@ Faces are split into:
   end milling face instead;
 - free flats: the remaining planes without concave edges (outer faces of
   the stock, top faces of bosses, outer chamfers);
-- side milling: the remaining outside (convex) cylinders.
+- side milling: the remaining outside (convex) cylinders and freeform walls
+  running along one of the part's axes.
 """
 import math
 from collections import OrderedDict
@@ -245,6 +246,9 @@ def _on_box(aag, fid, box):
 
 
 def _inside_curved(aag, fid):
+    if aag.kinds[fid] == geom.FREEFORM:
+        sweep = aag.sweep(fid)
+        return sweep is not None and sweep[1] is not None
     return aag.kinds[fid] in (geom.CYLINDER, geom.CONE) and geom.is_internal(aag.face(fid))
 
 
@@ -344,6 +348,9 @@ def _parallel(aag, fid, axis):
         return abs(face_normal(aag, fid).Dot(axis)) < ANG_TOL
     if aag.kinds[fid] == geom.CYLINDER:
         return abs(abs(gp_Vec(geom.axis_of(aag.face(fid))[1]).Dot(axis)) - 1) < ANG_TOL
+    if aag.kinds[fid] == geom.FREEFORM:
+        sweep = aag.sweep(fid)
+        return sweep is not None and abs(abs(sweep[0].Dot(axis)) - 1) < ANG_TOL
     return False
 
 
@@ -504,6 +511,15 @@ def _shoulder_side(aag, faces, along):
     return {"normalAxis": json_dir(normal), "faces": items}
 
 
+def _shoulder(aag, sides, link):
+    """A step of two sides meeting in the link's edge, the larger one first."""
+    primary, secondary = sorted(sides, key=lambda side: -sum(geom.face_area(aag.face(f)) for f in side))
+    c = BRepAdaptor_Curve(aag.edge(link.edges[0]))
+    along = gp_Vec(c.Value(c.FirstParameter()), c.Value(c.LastParameter())).Normalized()
+    return {"primary": _shoulder_side(aag, primary, along),
+            "secondary": _shoulder_side(aag, secondary, along)}
+
+
 def _wall(aag, rays, fid, axis=None):
     """A face milled with the side of the tool (a pocket wall along axis,
     or an outer cylinder): its length round the tool, its height, its
@@ -535,7 +551,9 @@ def _wall(aag, rays, fid, axis=None):
             axes = [u, v, u.Reversed(), v.Reversed()]
         else:  # (a cone or freeform wall: its mean length across)
             length = area / height if height > 0 else 0.0
-            axes = []
+            sweep = aag.sweep(fid) if aag.kinds[fid] == geom.FREEFORM else None
+            axes = [] if sweep is None else [sweep[0], sweep[0].Reversed()]
+            curvature = None if sweep is None else sweep[1]
     # The face it looks at: a ray along the normal from the face's middle
     # (on a plane its centre of area, where that lies on the face).
     u, v = geom.face_mid_uv(face)
@@ -831,10 +849,10 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
     (see _profile_edges); otherwise it is reported as a free
     flat when planar, unless it rims an opening in a plane or bevels unevenly
     in a chain."""
-    # A convex corner blend (a torus rounding an outer corner) is a fillet,
+    # A convex corner blend (a torus or patch rounding an outer corner) is a fillet,
     # never a pocket face, so it does not join the pockets it touches.
     cand = {f for f in aag.ids() if f not in exclude
-            and not (aag.kinds[f] == geom.TORUS and blends.convex(aag.face(f)))}
+            and not (aag.kinds[f] == geom.TORUS and blends.convex(aag.face(f))) and not blends.outer_corner(aag, f)}
     stock = {f for f in cand if aag.kinds[f] == geom.PLANE and _on_box(aag, f, box)}
     rays = Rays(aag)
 
@@ -866,13 +884,8 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             # along the turning axis: it is faced on the lathe).
             reach = [side for side in sides if all(rays.reachable(aag, f, face_normal(aag, f)) for f in side)]
             if len(reach) == 2:
-                primary, secondary = sorted(sides, key=lambda side: -sum(geom.face_area(aag.face(f)) for f in side))
-                edge = next(aag.edge(aag.neighbors(p)[q].edges[0]) for p in primary for q in secondary
-                            if q in aag.neighbors(p))
-                c = BRepAdaptor_Curve(edge)
-                along = gp_Vec(c.Value(c.FirstParameter()), c.Value(c.LastParameter())).Normalized()
-                shoulders.append({"primary": _shoulder_side(aag, primary, along),
-                                  "secondary": _shoulder_side(aag, secondary, along)})
+                shoulders.append(_shoulder(aag, sides, next(
+                    aag.neighbors(p)[q] for p in sides[0] for q in sides[1] if q in aag.neighbors(p))))
                 continue
             if len(reach) == 1:
                 floor = reach[0]
@@ -905,11 +918,12 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             pocket["faceIds"] = sorted({*pocket["faceIds"], *rounds})
             owned |= set(rounds)
             free -= set(rounds)
-        if len(group) == 1 and aag.kinds[next(iter(group))] == geom.CYLINDER and not any(
+        if len(group) == 1 and aag.kinds[next(iter(group))] in (geom.CYLINDER, geom.FREEFORM) and not any(
                 c["bottomFaces"] for c in pocket["configurations"]):
-            # A lone arc wall with no floor (a half hole through the side):
+            # A lone curved wall with no floor (a half hole through the side):
             # milled with the side of a tool, not a pocket.
-            side_walls.append(_wall(aag, rays, next(iter(group))))
+            axis = pocket["configurations"][0]["axis"]
+            side_walls.append(_wall(aag, rays, next(iter(group)), axis and gp_Vec(*axis)))
             continue
         pockets.append(pocket)
 
@@ -926,8 +940,19 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             # Met inside only by bevels (the foot of a ramp), or a flare met
             # inside only by chamfers: no pocket, but milled with the end of a tool.
             end_milling.append(_end_milling_face(aag, f))
+        elif aag.kinds[f] == geom.PLANE and f not in chamfer_faces and len(concave) == 1 and (
+                concave.keys() <= chamfer_faces) and all(
+                abs(l.angle - math.pi / 2) < ANG_TOL for l in concave.values()):
+            # The square end of a chamfer that stops short: a step with it.
+            chamfer, link = next(iter(concave.items()))
+            shoulders.append(_shoulder(aag, [[chamfer], [f]], link))
         elif aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f)):
-            side.append(_wall(aag, rays, f))
+            wall = _wall(aag, rays, f)
+            # A rounded edge no tool can run along from end to end is a fillet only.
+            if len(wall["accessibleSideMillingAxes"]) == 2 or not blends.is_edge_round(aag, f):
+                side.append(wall)
+        elif aag.kinds[f] == geom.FREEFORM and not concave and any(_parallel(aag, f, a) for a in AXES):
+            side.append(_wall(aag, rays, f, next(a for a in AXES if _parallel(aag, f, a))))
     return {
         "prismaticMilling": pockets,
         "freeFlat": free_flat,
@@ -935,6 +960,14 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
         "endMilling": end_milling,
         "shoulders": shoulders,
     }, owned
+
+
+def beyond_axes(aag, pocket):
+    """Whether the pocket has a freeform face that is no wall along one of
+    its axes (a corner patch included): more than 2.5-axis milling."""
+    axes = [gp_Vec(*c["axis"]) for c in pocket["configurations"] if c["axis"] is not None]
+    return any(aag.kinds[f] == geom.FREEFORM and not any(_parallel(aag, f, a) for a in axes)
+               for f in pocket["faceIds"])
 
 
 def recognize_shafts(aag):
