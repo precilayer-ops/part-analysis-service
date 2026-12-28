@@ -716,6 +716,70 @@ def _rim_rounds(aag, group, pocket, free):
     return out
 
 
+def _outer_rounds(aag, faces):
+    return {f for f in faces if aag.kinds[f] == geom.CYLINDER and not geom.is_internal(aag.face(f))}
+
+
+def _join_wall_rounds(aag, groups, cand):
+    """Outer rounds between pocket walls are cut like the walls: a round
+    from one wall to another, ending at a face, joins their pocket (two
+    pockets become one when together they are one cut through the part, else
+    the first takes it); a run of rounds from wall to wall (the tip of a
+    tooth between two slots) is a pocket of its own."""
+    walls = {f: g for g in groups if not _is_bevel(aag, g) and _step_sides(aag, g) is None for f in g}
+    rounds = _outer_rounds(aag, cand - set().union(*groups))
+    groups, seen = list(groups), set()
+    for start in sorted(rounds):
+        if start in seen:
+            continue
+        run, stack, smooth, ends = set(), [start], set(), False
+        while stack:
+            f = stack.pop()
+            if f in run:
+                continue
+            run.add(f)
+            links = aag.neighbors(f)
+            smooth |= {nb for nb, link in links.items() if link.kind == SMOOTH
+                       and aag.kinds[nb] in (geom.PLANE, geom.CYLINDER)}
+            ends |= any(link.kind == CONVEX for link in links.values())
+            stack += smooth & rounds - run
+        seen |= run
+        sides = smooth - run
+        if len(sides) < 2 or not ends or not sides <= walls.keys():
+            continue
+        if len(run) == 1:
+            joined = sorted((g for g in groups if g & sides), key=min)
+            if _through_axis(aag, run.union(*joined)) is None:
+                joined = joined[:1]
+            groups = [g for g in groups if g not in joined] + [run.union(*joined)]
+        else:
+            groups.append(run)
+    return groups
+
+
+def _open_rim_rounds(aag, group, free):
+    """Outer rounds that the walls of a cut through the part run into, on to
+    a flat outside it, when the rounding carries on round the corners and the
+    cut is open at the side: the SDK cuts them with the pocket. (Round a
+    closed opening they are fillets.) Returns the rounds that run along the
+    cut, and {wall: rounds along its rim}."""
+    along, rims = set(), {}
+    axis = _through_axis(aag, group)
+    if axis is None:
+        return along, rims
+    for c in sorted(_outer_rounds(aag, {nb for f in group for nb in aag.neighbors(f)} & free)):
+        smooth = {nb for nb, link in aag.neighbors(c).items() if link.kind == SMOOTH}
+        if not any(aag.kinds[nb] == geom.PLANE for nb in smooth & free) or not any(
+                aag.kinds[nb] in (geom.TORUS, geom.SPHERE) for nb in smooth) or _on_inner_loop(aag, c):
+            continue
+        for wall in sorted(smooth & group):
+            if _parallel(aag, c, axis):
+                along.add(c)
+            else:
+                rims.setdefault(wall, []).append(c)
+    return along, rims
+
+
 def _turned_edge_rounds(aag, group, turned, free, grouped):
     """Outer rounds (or runs of them) between a pocket's wall and a turned
     surface, the broken edge of a slot in a shaft: cut with the pocket."""
@@ -786,6 +850,7 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
         # Without them the pockets they joined fall apart.
         cand -= rim_fillets
         groups, blocked = grouping(cand)
+    groups = _join_wall_rounds(aag, groups, cand)
     grouped = set().union(*groups)
     free = cand - stock - grouped
     pockets, shoulders, end_milling, side_walls, owned = [], [], [], [], set()
@@ -824,6 +889,8 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             pocket = _pocket(aag, rays, group)
         taken = _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped)
         taken |= _rim_rounds(aag, group, pocket, free)
+        along, rims = _open_rim_rounds(aag, group, free | stock)
+        taken |= along
         if turning_axis is not None:
             taken |= _turned_edge_rounds(aag, group, exclude, free, grouped)
         if taken:
@@ -831,6 +898,13 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
             owned |= taken
             free -= taken
             pocket = _pocket(aag, rays, group)
+        for wall, rounds in rims.items():
+            # Each wall's rim is machined along it.
+            axis = gp_Vec(geom.axis_of(aag.face(rounds[0]))[1])
+            pocket["configurations"].append(_configuration(aag, rays, {wall, *rounds}, axis, True))
+            pocket["faceIds"] = sorted({*pocket["faceIds"], *rounds})
+            owned |= set(rounds)
+            free -= set(rounds)
         if len(group) == 1 and aag.kinds[next(iter(group))] == geom.CYLINDER and not any(
                 c["bottomFaces"] for c in pocket["configurations"]):
             # A lone arc wall with no floor (a half hole through the side):

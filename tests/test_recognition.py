@@ -2,15 +2,17 @@
 import math
 
 import pytest
+from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
+                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeWire)
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone,
                              BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere)
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
+from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Vec
 
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
@@ -247,7 +249,6 @@ def test_strips_of_a_faceted_wall_are_no_chamfers():
 def test_crossing_slots_with_rounded_floor_corners_are_a_pocket():
     # The floor runs smoothly into every wall and the walls share no
     # direction with it: a pocket all the same, not a bevel.
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
     cross = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(-1, 15, 10), 62, 10, 11).Shape(),
                              BRepPrimAPI_MakeBox(gp_Pnt(25, -1, 10), 10, 42, 11).Shape())
     cross.SimplifyResult()
@@ -277,15 +278,83 @@ def test_ball_standing_on_a_face_is_unrecognized():
     assert len(res["unrecognized"]) == 2
 
 
-def _is_z_edge(edge):
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    c = BRepAdaptor_Curve(edge)
-    a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
+def rounded(shape, radius, wanted):
+    """The shape with the edges whose ends both satisfy `wanted` rounded."""
+    fillet = BRepFilletAPI_MakeFillet(shape)
+    for edge in all_edges(shape):
+        c = BRepAdaptor_Curve(edge)
+        if wanted(c.Value(c.FirstParameter()), c.Value(c.LastParameter())):
+            fillet.Add(radius, edge)
+    return fillet.Shape()
+
+
+def test_rounded_tooth_tip_is_one_pocket():
+    # Two slots through a plate with a tooth between them, its tip two
+    # quarter rounds that meet: milled as one, not as fillets.
+    def p(x, y):
+        return gp_Pnt(x, y, 0)
+    path = [p(28, 38), p(28, 20), p(18, 20), p(18, 40), p(0, 40), p(0, 0), p(60, 0), p(60, 40), p(42, 40),
+            p(42, 20), p(32, 20), p(32, 38)]
+    wire = BRepBuilderAPI_MakeWire()
+    for a, b in zip(path, path[1:]):
+        wire.Add(BRepBuilderAPI_MakeEdge(a, b).Edge())
+    for a, b in (((32, 38), (30, 40)), ((30, 40), (28, 38))):
+        axes = gp_Ax2(p(30, 38), gp_Dir(0, 0, 1))
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Circ(axes, 2), p(*a), p(*b)).Edge())
+    face = BRepBuilderAPI_MakeFace(wire.Wire()).Face()
+    res = body(BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, 10)).Shape())
+    f = res["features"]
+    assert f["filletChains"] == [] and f["sideMilling"] == []
+    assert sorted(len(p["faceIds"]) for p in f["prismaticMilling"]) == [2, 3, 3]
+
+
+def test_round_between_two_steps_joins_them():
+    # A plate's corner cut back in two steps, every corner rounded: one
+    # outline, cut in one go.
+    plate = cut(box(60, 40, 10), BRepPrimAPI_MakeBox(gp_Pnt(20, 28, -1), 41, 13, 12).Shape())
+    plate = cut(plate, BRepPrimAPI_MakeBox(gp_Pnt(40, 14, -1), 21, 15, 12).Shape())
+    f = body(rounded(plate, 3, lambda a, b: _is_vertical(a, b) and any(
+        abs(a.X() - x) + abs(a.Y() - y) < 1e-6 for x, y in ((20, 28), (40, 28), (40, 14)))))["features"]
+    assert f["filletChains"] == [] and f["sideMilling"] == []
+    assert [len(p["faceIds"]) for p in f["prismaticMilling"]] == [4 + 3]
+
+
+def _slotted_plate(open_side):
+    """A plate with a slot through it, 10 wide with round ends or open at
+    one side, the edges of its mouth on the top face rounded."""
+    y = 21 if open_side else 10
+    slot = BRepPrimAPI_MakeBox(gp_Pnt(25, 20, -1), 10, y, 12).Shape()
+    slot = rounded(slot, 4, lambda a, b: _is_vertical(a, b) and (not open_side or a.Y() < 21))
+    plate = cut(box(60, 40, 10), slot)
+    return rounded(plate, 1, lambda a, b: min(a.Z(), b.Z()) > 9.99 and all(
+        24 < p.X() < 36 and p.Y() > 19 for p in (a, b)) and not (a.Y() > 39.9 and b.Y() > 39.9))
+
+
+def test_rounded_mouth_of_an_open_slot_goes_with_it():
+    f = body(_slotted_plate(open_side=True))["features"]
+    (slot,) = f["prismaticMilling"]
+    assert f["sideMilling"] == []
+    assert len(slot["faceIds"]) == 5 + 3  # walls and corners, and the round along each wall
+    assert [len(c["faceIds"]) for c in slot["configurations"][-3:]] == [2, 2, 2]  # each wall with its round
+
+
+def test_rounded_mouth_of_a_closed_opening_is_fillets():
+    f = body(_slotted_plate(open_side=False))["features"]
+    (slot,) = f["prismaticMilling"]
+    assert len(slot["faceIds"]) == 8
+    assert len(f["filletChains"]) == 8  # four along the walls, four round the corners
+
+
+def _is_vertical(a, b):
     return abs(a.X() - b.X()) < 1e-9 and abs(a.Y() - b.Y()) < 1e-9
 
 
+def _is_z_edge(edge):
+    c = BRepAdaptor_Curve(edge)
+    return _is_vertical(c.Value(c.FirstParameter()), c.Value(c.LastParameter()))
+
+
 def _is_x_edge_at(edge, y, z):
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
     c = BRepAdaptor_Curve(edge)
     a, b = c.Value(c.FirstParameter()), c.Value(c.LastParameter())
     return all(abs(p.Y() - y) < 1e-6 and abs(p.Z() - z) < 1e-6 for p in (a, b))
