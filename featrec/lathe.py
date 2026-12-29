@@ -14,8 +14,8 @@ from .aag import CONCAVE, SMOOTH
 
 ANG_TOL = math.radians(0.5)
 # A body is turned when its outer turned faces reach at least this share of
-# its max radius about the axis (lathe parts: 0.63-1.0, milled: 0-0.14).
-TURNED_RADIUS_RATIO = 0.5
+# its max radius about the axis (lathe parts: 0.60-1.0, milled: to 0.53).
+TURNED_RADIUS_RATIO = 0.565
 # ...and at least one of them covers more than half the circle: the rest may be
 # cut away by flats or slots (lathe parts: 256 degrees and up, milled: to 74).
 MIN_TURNED_SPAN = math.pi + math.radians(2.0)
@@ -23,10 +23,6 @@ FULL_TURN = 2 * math.pi - math.radians(2.0)
 # A turned surface whose pieces together cover this much stays turned where
 # milled features round off its edges.
 NEARLY_ROUND = math.radians(300.0)
-# Thin disks (length/diameter below this) are milled unless turned all over:
-# the reference data has a milled disk with milled features at 0.13 and
-# turned ones at 0.167 (every face turned) and 0.24.
-MIN_LENGTH_TO_DIAMETER = 0.2
 EDGE_SAMPLES = 24
 
 
@@ -340,8 +336,6 @@ def analyze(aag, meshes):
     bores = _bores(aag, loc, direction, cats, internal, bore_planes, z_lo, z_hi)
     turned = set(outer) | turn_planes
     owned = turned | bore_planes | internal
-    if len(owned) < aag.n and (z_hi - z_lo) / (2 * rmax) < MIN_LENGTH_TO_DIAMETER:
-        return "CNC_MILLING", {}, set(), None, []
     body_type = "CNC_LATHE" if len(owned) == aag.n else "CNC_LATHE_MILLING"
 
     def ext(cat):

@@ -30,7 +30,7 @@ from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
 from OCP.GC import GC_MakeArcOfCircle
 from OCP.GProp import GProp_GProps
-from OCP.GeomAbs import GeomAbs_Circle
+from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Circle
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
@@ -53,6 +53,7 @@ EVEN_SECTIONS = 8
 # Each section cuts the whole body: on a large body fewer are tried, at most
 # SECTION_FACES // its faces (one each 32 s on a 24,524-face part).
 SECTION_FACES = 25000
+THREAD_SAMPLES = 512  # points along a surface that may be a thread (3 a turn on 170 turns)
 PROBE = 1e-3  # mm: a chord starts only if this far along it is removed material
 SLIVER = 1e-2  # mm: shorter chords, and cells thinner along the axis, are ignored
 MESH_DEFLECTION = 0.01  # mm, for the GLB
@@ -619,6 +620,28 @@ def _angles(solid, loc, direction, kinds):
     return out + [2 * math.pi * k / EVEN_SECTIONS for k in range(1, EVEN_SECTIONS)]
 
 
+def _is_thread(face, loc, direction):
+    """True for a freeform surface that winds round the axis a full turn or
+    more without closing on itself: every half-plane crosses it."""
+    surf = BRepAdaptor_Surface(face)
+    if surf.GetType() != GeomAbs_BSplineSurface:
+        return False
+    x = _perpendicular(direction)
+    y = gp_Vec(direction).Crossed(x)
+    u0, u1 = surf.FirstUParameter(), surf.LastUParameter()
+    v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+    um, vm = (u0 + u1) / 2, (v0 + v1) / 2
+    ts = [k / THREAD_SAMPLES for k in range(THREAD_SAMPLES + 1)]
+    for points in ([surf.Value(u0 + t * (u1 - u0), vm) for t in ts],
+                   [surf.Value(um, v0 + t * (v1 - v0)) for t in ts]):
+        around = [gp_Vec(loc, p) for p in points]
+        angles = [math.atan2(w.Dot(y), w.Dot(x)) for w in around]
+        turned = sum(math.remainder(b - a, 2 * math.pi) for a, b in zip(angles, angles[1:]))
+        if abs(turned) >= FULL_TURN and points[0].Distance(points[-1]) > SLIVER:
+            return True
+    return False
+
+
 def build(solid, loc, direction, kinds):
     """The turning profile, or None when no section can be made. The axis
     is oriented so that the front (larger L) is the end whose end face
@@ -628,15 +651,29 @@ def build(solid, loc, direction, kinds):
     faces = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
     most = max(1, SECTION_FACES // faces.Extent())
+    angles = _angles(solid, loc, direction, kinds)[:most]
+    threads = {}
+
+    def clear(sec):
+        """True when the section crosses no milled face. A thread is no
+        reason to look further: every section crosses it."""
+        crossed = [s.face for s in sec[1] if _foreign(s, kinds)]
+        for f in set(crossed) - {None} - threads.keys():
+            threads[f] = _is_thread(TopoDS.Face_s(faces.FindKey(f)), loc, direction)
+        return sec[3] == sum(threads.get(f, False) for f in crossed)
+
     for attempt in range(2):
         found = None
-        for angle in _angles(solid, loc, direction, kinds)[:most]:
+        for angle in angles:
             sec = _section(solid, loc, direction, angle, kinds)
+            if sec is None:
+                continue
             # Milled features only take material away: a section crossing
             # none is the turned profile; else the one with the most material.
-            if sec is not None and (found is None or sec[4] > found[4] + TOL or sec[3] == 0):
-                found = sec
-            if found is not None and found[3] == 0:
+            done = clear(sec)
+            if found is None or done or sec[4] > found[4] + TOL:
+                found, best = sec, angle
+            if done:
                 break
         if found is None:
             return None
@@ -652,6 +689,10 @@ def build(solid, loc, direction, kinds):
         if attempt == 0 and (front_max > back_max + TOL
                              or (abs(front_max - back_max) <= TOL and front_min < back_min - TOL)):
             direction = direction.Reversed()
+            if any(threads.values()):  # each cut takes seconds: the same one, seen from the other end
+                angles = [math.pi - best]
+            else:
+                angles = _angles(solid, loc, direction, kinds)[:most]
             continue
         profile = Profile(segs, face, trsf, direction, kinds)
         # A cavity on the axis reaching neither end is closed in: no tool

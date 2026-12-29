@@ -4,15 +4,20 @@ import math
 import pytest
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
+                                BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeWire)
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepLib import BRepLib
+from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+from OCP.GCE2d import GCE2d_MakeSegment
+from OCP.Geom import Geom_CylindricalSurface
 from OCP.GeomAbs import GeomAbs_Line
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp
 from OCP.TopoDS import TopoDS
 from OCP.TopTools import TopTools_IndexedMapOfShape
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Dir, gp_Pnt, gp_Pnt2d, gp_Vec
 
 from featrec import geom
 from featrec.loader import extract_solids
@@ -36,6 +41,25 @@ def split_shaft():
     def half(y):
         return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), X, gp_Dir(0, y, 0)), 10, 30, math.pi).Shape()
     return BRepAlgoAPI_Fuse(half(1), half(-1)).Shape()
+
+
+def threaded_shaft():
+    """A 20 mm shaft, 40 long, along X, with a V thread of four turns cut in
+    the middle (a freeform helix, as modelled threads come)."""
+    helix = BRepBuilderAPI_MakeEdge(
+        GCE2d_MakeSegment(gp_Pnt2d(0, 10), gp_Pnt2d(8 * math.pi, 26)).Value(),
+        Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), X, gp_Dir(0, 1, 0)), 10)).Edge()
+    BRepLib.BuildCurves3d_s(helix)
+    vee = BRepBuilderAPI_MakePolygon()
+    for x, y in ((8.8, 10.2), (11.2, 10.2), (10, 8.5)):
+        vee.Add(gp_Pnt(x, y, 0))
+    vee.Close()
+    sweep = BRepOffsetAPI_MakePipeShell(BRepBuilderAPI_MakeWire(helix).Wire())
+    sweep.SetMode(gp_Dir(1, 0, 0))
+    sweep.Add(vee.Wire())
+    sweep.Build()
+    sweep.MakeSolid()
+    return BRepAlgoAPI_Cut(cyl(0, 10, 40), sweep.Shape()).Shape()
 
 
 def body(shape):
@@ -237,16 +261,36 @@ def test_plate_with_holes_is_milling():
     assert len(res["features"]["holes"]) == 1
 
 
-def test_thin_disk_turned_all_over_is_lathe():
-    # A 76 mm disk 12.7 mm thick with a centre bore: thin, but every face is
-    # turned (as the image types it).
+def test_thin_disk_is_lathe():
+    # A 76 mm disk 12.7 mm thick with a centre bore, alone and with a hole
+    # off the axis: thin, but turned (as the image types them).
     disk = BRepAlgoAPI_Cut(cyl(0, 38.1, 12.7), cyl(-1, 11.1, 15)).Shape()
     assert body(disk)["type"] == "CNC_LATHE"
-    # With a hole off the axis it is a milled plate.
     hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-1, 25, 0), X), 3, 15).Shape()
     res = body(BRepAlgoAPI_Cut(disk, hole).Shape())
-    assert res["type"] == "CNC_MILLING"
-    assert "nvFeatures" not in res["features"]
+    assert res["type"] == "CNC_LATHE_MILLING"
+    assert len(res["features"]["turnDiameters"]) == len(res["features"]["holes"]) == 1
+
+
+@pytest.mark.parametrize("radius, kind", [(13, "CNC_MILLING"), (15, "CNC_LATHE_MILLING")])
+def test_boss_on_a_plate(radius, kind):
+    # A round boss on a square plate reaching 25 mm from its axis: the part
+    # is turned only when the boss reaches far enough out.
+    half = 25 / math.sqrt(2)
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, -half, -half), 5, 2 * half, 2 * half).Shape()
+    assert body(BRepAlgoAPI_Fuse(plate, cyl(5, radius, 10)).Shape())["type"] == kind
+
+
+def test_thread_does_not_prolong_the_search(monkeypatch):
+    # Every half-plane crosses a modelled thread, so looking for one that
+    # does not is no use: one cut for each way round.
+    from featrec import turning
+    calls, section = [], turning._section
+    monkeypatch.setattr(turning, "_section", lambda *a: calls.append(a[3]) or section(*a))
+    f = body(threaded_shaft())["features"]
+    assert 1 <= len(calls) <= 2
+    # The two middle turns: beside the end ones the shaft is one face.
+    assert len(f["nvFeatures"]["nvGrooves"]) == 2
 
 
 def test_sections_capped_on_large_bodies(monkeypatch):
