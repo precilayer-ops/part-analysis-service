@@ -2,11 +2,8 @@
 and the maximum turned state (the envelope a lathe must start from)."""
 import math
 
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Torus
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Vec
 
 from . import envelope, geom, turning
@@ -19,11 +16,13 @@ TURNED_RADIUS_RATIO = 0.565
 # ...and at least one of them covers more than half the circle: the rest may be
 # cut away by flats or slots (lathe parts: 256 degrees and up, milled: to 74).
 MIN_TURNED_SPAN = math.pi + math.radians(2.0)
+# ...in pieces of at least this size: the tips of a toothed wheel are milled
+# (largest piece of a broken rim: lathe parts 115 degrees and up, a wheel 14).
+MIN_TURNED_PIECE = math.radians(60.0)
 FULL_TURN = 2 * math.pi - math.radians(2.0)
 # A turned surface whose pieces together cover this much stays turned where
 # milled features round off its edges.
 NEARLY_ROUND = math.radians(300.0)
-EDGE_SAMPLES = 24
 
 
 def revolution_axis(face):
@@ -117,29 +116,14 @@ def candidate_axes(aag):
     return sorted(axes, key=lambda e: -e["area"])
 
 
-def _edge_points(edge):
-    c = BRepAdaptor_Curve(edge)
-    t0, t1 = c.FirstParameter(), c.LastParameter()
-    return [c.Value(t0 + (t1 - t0) * i / EDGE_SAMPLES) for i in range(EDGE_SAMPLES + 1)]
-
-
-def boundary_points(face):
-    pts = []
-    exp = TopExp_Explorer(face, TopAbs_EDGE)
-    while exp.More():
-        pts += _edge_points(TopoDS.Edge_s(exp.Current()))
-        exp.Next()
-    return pts
-
-
 def radial_extent(aag, loc, direction, faces=None):
     """(max radius, axial min, axial max) of the given faces (all by default),
     measured on the trimmed boundary: a face's untrimmed parameter range can
     reach well past the part."""
     if faces is None:  # whole body: visit every edge once
-        pts = [p for e in range(1, aag.edge_map.Extent() + 1) for p in _edge_points(aag.edge(e))]
+        pts = [p for e in range(1, aag.edge_map.Extent() + 1) for p in geom.edge_points(aag.edge(e))]
     else:
-        pts = [p for fid in faces for p in boundary_points(aag.face(fid))]
+        pts = [p for fid in faces for p in geom.boundary_points(aag.face(fid))]
     dv = gp_Vec(direction)
     rmax, zmin, zmax = 0.0, math.inf, -math.inf
     for p in pts:
@@ -294,7 +278,7 @@ def obstructions(aag, loc, direction, cats):
             continue
         zs = [gp_Vec(loc, p).Dot(dv) for nb, link in aag.neighbors(fid).items()
               if link.kind in (SMOOTH, CONCAVE) and nb not in cats
-              for e in link.edges for p in _edge_points(aag.edge(e))]
+              for e in link.edges for p in geom.edge_points(aag.edge(e))]
         if zs:
             out.append({"id": fid, "length": max(zs) - min(zs)})
     return out
@@ -329,7 +313,9 @@ def analyze(aag, meshes):
     outer = [f for f, c in cats.items() if c != "face" and f not in internal]
     extents = {f: radial_extent(aag, loc, direction, [f]) for f in outer}
     outer_r = max((e[0] for e in extents.values()), default=0.0)
-    if rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax or max(_spans(aag, extents).values()) < MIN_TURNED_SPAN:
+    span = max((s for f, s in _spans(aag, extents).items() if geom.u_span(aag.face(f)) >= MIN_TURNED_PIECE),
+               default=0.0)
+    if rmax <= 0 or outer_r < TURNED_RADIUS_RATIO * rmax or span < MIN_TURNED_SPAN:
         return "CNC_MILLING", {}, set(), None, []
 
     turn_planes, bore_planes = _split_planes(aag, cats, internal)

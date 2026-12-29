@@ -168,7 +168,8 @@ random parts checked afterwards (both from `D:\Testing 3D Files`).
 Lathe bodies: a body is turned when its outer turned faces go all the way
 round and reach at least 0.565 of its radius, however thin it is. On the
 parts checked the image turns bodies from 0.60 up and mills those to 0.53;
-the exceptions are 1018 (a slotted ring) and 1380, which it mills.
+the exceptions are 1018 (a slotted ring) and 1380, which it mills. A rim
+broken into pieces of under 60 degrees is a toothed wheel, and milled.
 
 Chamfers: a plane or partial cone whose two longest sides meet their
 neighbours at sharp convex angles, or a plane bevelling a square corner
@@ -334,8 +335,9 @@ above.
 
 Turning profile (`nvFeatures` and `_turning.glb`, on turned bodies): the
 body is cut by a half-plane through the axis; the cut that crosses no milled
-face is used (modelled threads aside: every cut crosses them), else the one
-with the most material. Where milled faces only detour from one line (a hole
+face is used, else the one with the most material. Every cut crosses a
+modelled thread and takes long on one, so a part with threads is cut once,
+where the fewest other milled faces are in the way. Where milled faces only detour from one line (a hole
 across the axis, a hole in a wall) the line is continued past them, and a
 cavity on the axis that reaches neither end is filled (as the SDK leaves
 both out). The removed material (stock cylinder

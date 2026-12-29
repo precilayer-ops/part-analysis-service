@@ -15,9 +15,10 @@ from OCP.Geom import Geom_CylindricalSurface
 from OCP.GeomAbs import GeomAbs_Line
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopExp import TopExp
+from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 from OCP.TopTools import TopTools_IndexedMapOfShape
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Dir, gp_Pnt, gp_Pnt2d, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Dir, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
 
 from featrec import geom
 from featrec.loader import extract_solids
@@ -281,16 +282,37 @@ def test_boss_on_a_plate(radius, kind):
     assert body(BRepAlgoAPI_Fuse(plate, cyl(5, radius, 10)).Shape())["type"] == kind
 
 
-def test_thread_does_not_prolong_the_search(monkeypatch):
+def test_toothed_wheel_is_milled():
+    # Twenty teeth: their tips cover 240 degrees together, 12 each. The same
+    # disc with two slots keeps most of its rim in one piece and is turned.
+    def slotted(angles, width):
+        disc = BRepAlgoAPI_Cut(cyl(0, 30, 6), cyl(-1, 5, 8)).Shape()
+        for angle in angles:
+            slot = BRepPrimAPI_MakeBox(gp_Pnt(-1, 25, -width / 2), 8, 10, width).Shape()
+            turn = gp_Trsf()
+            turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), X), math.radians(angle))
+            disc = BRepAlgoAPI_Cut(disc, slot.Moved(TopLoc_Location(turn))).Shape()
+        return disc
+    teeth = slotted(range(0, 360, 18), 2 * 30 * math.sin(math.radians(3)))
+    assert body(teeth)["type"] == "CNC_MILLING"
+    assert body(slotted((0, 180), 8))["type"] == "CNC_LATHE_MILLING"
+
+
+def test_threaded_part_is_cut_once(monkeypatch):
     # Every half-plane crosses a modelled thread, so looking for one that
-    # does not is no use: one cut for each way round.
+    # does not is no use: one cut, clear of the cross hole.
     from featrec import turning
     calls, section = [], turning._section
-    monkeypatch.setattr(turning, "_section", lambda *a: calls.append(a[3]) or section(*a))
-    f = body(threaded_shaft())["features"]
-    assert 1 <= len(calls) <= 2
-    # The two middle turns: beside the end ones the shaft is one face.
-    assert len(f["nvFeatures"]["nvGrooves"]) == 2
+
+    def counted(*args):
+        calls.append(section(*args))
+        return calls[-1]
+    monkeypatch.setattr(turning, "_section", counted)
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5, 0, -11), gp_Dir(0, 0, 1)), 1, 22).Shape()
+    f = body(BRepAlgoAPI_Cut(threaded_shaft(), hole).Shape())["features"]
+    (cut,), (drilled,) = calls, f["holes"]
+    assert not any(s.face in drilled["faceIds"] for s in cut[1])
+    assert f["nvFeatures"]["nvGrooves"]
 
 
 def test_sections_capped_on_large_bodies(monkeypatch):

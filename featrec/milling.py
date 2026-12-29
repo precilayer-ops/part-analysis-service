@@ -36,7 +36,6 @@ from OCP.gp import gp_Dir, gp_Lin, gp_Pnt2d, gp_Vec
 
 from . import blends, geom
 from .aag import CONCAVE, CONVEX, SMOOTH
-from .lathe import boundary_points
 
 ANG_TOL = 1e-3  # rad
 BOX_TOL = 1e-3  # mm
@@ -298,7 +297,7 @@ def _pockets(aag, cand):
 
 def _extent(aag, fid, axis):
     """Min and max of the face's boundary projected on an axis."""
-    ts = [gp_Vec(p.X(), p.Y(), p.Z()).Dot(axis) for p in boundary_points(aag.face(fid))]
+    ts = [gp_Vec(p.X(), p.Y(), p.Z()).Dot(axis) for p in geom.boundary_points(aag.face(fid))]
     return min(ts), max(ts)
 
 

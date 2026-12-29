@@ -9,10 +9,13 @@ from OCP.BRepLProp import BRepLProp_SLProps
 from OCP.GProp import GProp_GProps
 from OCP.GeomAbs import (GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane,
                          GeomAbs_Sphere, GeomAbs_Torus)
-from OCP.TopAbs import TopAbs_REVERSED
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Pnt, gp_Vec
 
 SAMPLES = (0.05, 0.35, 0.65, 0.95)  # of a face's u and v ranges
+EDGE_SAMPLES = 24
 SWEEP_TOL = 1e-3
 ROLL_TOL, ROLL_STRAY = 0.01, 0.1  # of the curvature: most points, and any point
 
@@ -60,6 +63,21 @@ def face_mid_uv(face):
     surf = BRepAdaptor_Surface(face)
     return ((surf.FirstUParameter() + surf.LastUParameter()) / 2,
             (surf.FirstVParameter() + surf.LastVParameter()) / 2)
+
+
+def edge_points(edge):
+    c = BRepAdaptor_Curve(edge)
+    t0, t1 = c.FirstParameter(), c.LastParameter()
+    return [c.Value(t0 + (t1 - t0) * i / EDGE_SAMPLES) for i in range(EDGE_SAMPLES + 1)]
+
+
+def boundary_points(face):
+    pts = []
+    exp = TopExp_Explorer(face, TopAbs_EDGE)
+    while exp.More():
+        pts += edge_points(TopoDS.Edge_s(exp.Current()))
+        exp.Next()
+    return pts
 
 
 def edge_mid(edge):

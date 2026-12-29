@@ -642,6 +642,21 @@ def _is_thread(face, loc, direction):
     return False
 
 
+def _least_crossed(angles, faces, loc, direction):
+    """The angle whose half-plane crosses the fewest of the faces, judged by
+    the arc about the axis that each one's edges lie in."""
+    u = _perpendicular(direction)
+    v = gp_Vec(direction).Crossed(u)
+    arcs = []
+    for face in faces:
+        points = [gp_Vec(loc, p) for p in geom.boundary_points(face)]
+        around = sorted({math.atan2(w.Dot(v), w.Dot(u)) for w in points})
+        # The arc is all but the widest gap between two neighbours.
+        gap, start = max(((b - a) % (2 * math.pi), b) for a, b in zip(around[-1:] + around[:-1], around))
+        arcs.append((start, 2 * math.pi - gap))
+    return min(angles, key=lambda a: sum((a - start) % (2 * math.pi) <= arc for start, arc in arcs))
+
+
 def build(solid, loc, direction, kinds):
     """The turning profile, or None when no section can be made. The axis
     is oriented so that the front (larger L) is the end whose end face
@@ -651,29 +666,22 @@ def build(solid, loc, direction, kinds):
     faces = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
     most = max(1, SECTION_FACES // faces.Extent())
-    angles = _angles(solid, loc, direction, kinds)[:most]
-    threads = {}
-
-    def clear(sec):
-        """True when the section crosses no milled face. A thread is no
-        reason to look further: every section crosses it."""
-        crossed = [s.face for s in sec[1] if _foreign(s, kinds)]
-        for f in set(crossed) - {None} - threads.keys():
-            threads[f] = _is_thread(TopoDS.Face_s(faces.FindKey(f)), loc, direction)
-        return sec[3] == sum(threads.get(f, False) for f in crossed)
-
+    milled = [TopoDS.Face_s(faces.FindKey(i)) for i in range(1, faces.Extent() + 1) if i not in kinds]
+    unthreaded = [f for f in milled if not _is_thread(f, loc, direction)]
     for attempt in range(2):
         found = None
+        angles = _angles(solid, loc, direction, kinds)[:most]
+        if len(unthreaded) < len(milled):
+            # Every half-plane crosses a thread, and with threads each cut
+            # takes up to half a minute: only the most promising one is made.
+            angles = [_least_crossed(angles, unthreaded, loc, direction)]
         for angle in angles:
             sec = _section(solid, loc, direction, angle, kinds)
-            if sec is None:
-                continue
             # Milled features only take material away: a section crossing
             # none is the turned profile; else the one with the most material.
-            done = clear(sec)
-            if found is None or done or sec[4] > found[4] + TOL:
-                found, best = sec, angle
-            if done:
+            if sec is not None and (found is None or sec[4] > found[4] + TOL or sec[3] == 0):
+                found = sec
+            if found is not None and found[3] == 0:
                 break
         if found is None:
             return None
@@ -689,10 +697,6 @@ def build(solid, loc, direction, kinds):
         if attempt == 0 and (front_max > back_max + TOL
                              or (abs(front_max - back_max) <= TOL and front_min < back_min - TOL)):
             direction = direction.Reversed()
-            if any(threads.values()):  # each cut takes seconds: the same one, seen from the other end
-                angles = [math.pi - best]
-            else:
-                angles = _angles(solid, loc, direction, kinds)[:most]
             continue
         profile = Profile(segs, face, trsf, direction, kinds)
         # A cavity on the axis reaching neither end is closed in: no tool
