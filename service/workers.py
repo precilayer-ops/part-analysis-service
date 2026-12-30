@@ -23,12 +23,8 @@ KILLED = -9  # exit code of a process stopped by SIGKILL
 
 
 class ProcessingError(Exception):
-    """The file could not be processed; the message is safe to show."""
-
-
-class LimitError(Exception):
-    """The file needs more time or memory than it may use; the message is
-    safe to show."""
+    """The file could not be processed, or needs more time or memory than it
+    may use; the message is safe to show."""
 
 
 def process_file(src, out_dir, name):
@@ -105,7 +101,7 @@ class Pool:
 
     def run(self, src, out_dir, name):
         """Processes one file; returns the worker's peak memory in MB (None
-        where it cannot be measured). Raises ProcessingError or LimitError."""
+        where it cannot be measured). Raises ProcessingError."""
         with self.busy:
             with self.lock:
                 worker = self.idle.pop() if self.idle else None
@@ -121,15 +117,15 @@ class Pool:
                     if rss is not None:
                         peak = max(peak or 0, rss)
                         if rss > self.s.worker_memory_mb:
-                            raise LimitError(f"used more than {self.s.worker_memory_mb} MB of memory")
+                            raise ProcessingError(f"used more than {self.s.worker_memory_mb} MB of memory")
                     if time.monotonic() > deadline:
-                        raise LimitError(f"timed out after {self.s.job_timeout:g} s")
+                        raise ProcessingError(f"timed out after {self.s.job_timeout:g} s")
                 try:
                     status, message = worker.conn.recv()
                 except EOFError:
                     worker.proc.join()
                     if worker.proc.exitcode == KILLED:  # by the kernel, at the container's limit
-                        raise LimitError("ran out of memory") from None
+                        raise ProcessingError("ran out of memory") from None
                     raise ProcessingError("the CAD worker crashed") from None
                 healthy = True
                 if status != "ok":

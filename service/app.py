@@ -3,9 +3,10 @@
 POST /api/v1/process            multipart field "file" (max 250 MB)
      200 {"success": true, "jobId": {"id": ..., "name": ..., "data": ...}}
 GET  /api/v1/check-status/<id>  200 {"success", "jobId", "status", "jobsInQueue", "result"}
-     status is processing / completed / failed (failed: interrupted twice,
-     or over a time or memory limit); while processing, the answer waits up
-     to STATUS_WAIT seconds for the job to finish.
+     status is processing / completed / failed (failed: the file could not be
+     processed, with the reason in result.details, or was interrupted twice);
+     while processing, the answer waits up to STATUS_WAIT seconds for the job
+     to finish.
 GET  /hello                     as the app
 GET  /health                    200 when MongoDB answers, else 503
 
@@ -80,7 +81,7 @@ def create_app(settings, jobs, storage, runner, db):
             return JSONResponse({
                 "success": True, "jobId": job_id, "status": status,
                 "jobsInQueue": await run_in_threadpool(jobs.waiting),
-                "result": job.get("result") if status == "completed" else None,
+                "result": job.get("result"),
             })
         except Exception as exc:
             return JSONResponse({"success": False, "error": str(exc)}, status_code=500)

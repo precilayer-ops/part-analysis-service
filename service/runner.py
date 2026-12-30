@@ -1,7 +1,7 @@
 """Runs queued jobs: the CNC analysis of an uploaded STEP file, with the
 result the old app returned (its processUserStepFile). Unlike there, the job
-of a file that hits a time or memory limit fails: the web page then says so,
-while it shows nothing for a completed job with an error."""
+of a file that cannot be processed fails: the web page then says so, while it
+shows a blank part for a completed job with an error."""
 import json
 import logging
 import os
@@ -14,7 +14,7 @@ import uuid
 from . import VERSION, records
 from .jobs import LEASE
 from .storage import extension, safe_name
-from .workers import LimitError, ProcessingError
+from .workers import ProcessingError
 
 log = logging.getLogger("featrec.jobs")
 IDLE_WAIT = 0.5  # seconds a runner waits for new work before checking again
@@ -22,8 +22,7 @@ TABLE_ORDER = ("holes", "warnings", "grooves", "shafts", "axis_bores")
 
 
 def _error_result(exc):
-    """The app's answer for a file it could not process (the job still
-    completes, as in the app)."""
+    """The app's answer for a file it could not process."""
     response = getattr(exc, "response", None)  # botocore's ClientError
     code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
     message = "Failed to upload files to S3" if code in ("NoSuchBucket", "NoSuchKey") else "Failed to process files"
@@ -72,20 +71,18 @@ class Runner:
         threading.Thread(target=renew, daemon=True).start()
         started = time.monotonic()
         info = {"peak_mb": None}
-        limit = None
+        finish = self.jobs.fail
         try:
             result = self.process(job["data"], info)
-        except LimitError as exc:
-            limit = str(exc)
+            finish = self.jobs.complete
+        except ProcessingError as exc:
             result = _error_result(exc)
-        except Exception as exc:  # anything unexpected still answers like the app
+        except Exception as exc:  # storage, the database or anything unexpected
             log.exception("job %s failed", job["_id"])
             result = _error_result(exc)
         finally:
             held.set()
-        done = (self.jobs.fail(job["_id"], owner, limit) if limit else
-                self.jobs.complete(job["_id"], owner, result))
-        if not done:
+        if not finish(job["_id"], owner, result):
             log.warning("job %s: finished after its lease was lost; result dropped", job["_id"])
         log.info(json.dumps({"job": str(job["_id"]), "version": VERSION, "file": job["data"]["filesS3Data"].get("originalname"),
                              "bytes": job["data"]["filesS3Data"].get("size"), "ok": result["status"],
@@ -104,11 +101,8 @@ class Runner:
             os.makedirs(out_dir, exist_ok=True)
             name = safe_name(upload["originalname"])
             large = (upload.get("size") or 0) > self.s.large_file_mb * 1024 * 1024
-            try:
-                with self.slots.hold(large):
-                    info["peak_mb"] = self.pool.run(src, out_dir, name)
-            except ProcessingError as exc:
-                return _error_result(exc)
+            with self.slots.hold(large):
+                info["peak_mb"] = self.pool.run(src, out_dir, name)
             with open(os.path.join(out_dir, f"{name}.json")) as fh:
                 doc = json.load(fh)
             files = self.storage.upload_outputs(out_dir, name)

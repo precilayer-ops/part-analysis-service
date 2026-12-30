@@ -80,10 +80,11 @@ their answers, records and files (see its `compose.yml`).
 - `GET /hello` as the old app; `GET /health` → 200 when MongoDB answers.
 - Jobs live in MongoDB (`file_processing_jobs`, kept 90 days); Redis is not
   used. A job interrupted by a restart is run again once, then failed.
-- A file over the time or memory limit fails its job (status `failed`), and
-  the web page says "Failed to analyze file". The old app completed every job,
-  and for one that completes with an error the page shows nothing. Files that
-  cannot be read still complete with the old app's error.
+- A file that cannot be processed (unreadable, over the time or memory limit,
+  a crash, a storage error) fails its job (status `failed`), and the web page
+  says "Failed to analyze file"; the reason is in the answer's
+  `result.details` and the job's `error`. The old app completed every job, and
+  for one that completes with an error the page shows a blank part.
 
 | Setting | Default | |
 |---|---|---|

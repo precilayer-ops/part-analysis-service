@@ -64,8 +64,8 @@ class Jobs:
     def complete(self, job_id, owner, result):
         return self._finish(job_id, owner, {"status": COMPLETED, "result": result})
 
-    def fail(self, job_id, owner, error):
-        return self._finish(job_id, owner, {"status": FAILED, "error": error})
+    def fail(self, job_id, owner, result):
+        return self._finish(job_id, owner, {"status": FAILED, "error": result["details"], "result": result})
 
     def get(self, job_id):
         try:

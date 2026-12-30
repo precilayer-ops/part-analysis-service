@@ -9,7 +9,7 @@ import time
 import pytest
 
 from service.settings import Settings
-from service.workers import HostSlots, LimitError, Pool, ProcessingError
+from service.workers import HostSlots, Pool, ProcessingError
 
 BASE = Settings(db_url="x", region="x", quotation_bucket="x", quaoar_bucket="x",
                 workers=2, job_timeout=10, idle_seconds=600)
@@ -67,11 +67,11 @@ def test_recycles_after_n_files(tmp_path):
         pool.close()
 
 
-def _fails(tmp_path, task, error, message, **settings):
-    """The file fails with the error, and its worker is gone."""
+def _fails(tmp_path, task, message, **settings):
+    """The file fails with the message, and its worker is gone."""
     pool = Pool(dataclasses.replace(BASE, **settings), task)
     try:
-        with pytest.raises(error, match=message):
+        with pytest.raises(ProcessingError, match=message):
             pool.run("x", str(tmp_path), "a")
         assert pool.idle == []
     finally:
@@ -86,14 +86,14 @@ def test_errors_crashes_and_timeouts_fail_the_file_only(tmp_path):
         assert len(pool.idle) == 1  # an error in the file keeps the worker
     finally:
         pool.close()
-    _fails(tmp_path, crash_task, ProcessingError, "crashed")
-    _fails(tmp_path, slow_task, LimitError, "timed out after 1.5 s", job_timeout=1.5)
+    _fails(tmp_path, crash_task, "crashed")
+    _fails(tmp_path, slow_task, "timed out after 1.5 s", job_timeout=1.5)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="memory is measured and limited on Linux")
 def test_memory_limits_fail_the_file_only(tmp_path):
-    _fails(tmp_path, big_task, LimitError, "used more than 80 MB", worker_memory_mb=80)
-    _fails(tmp_path, killed_task, LimitError, "ran out of memory")
+    _fails(tmp_path, big_task, "used more than 80 MB", worker_memory_mb=80)
+    _fails(tmp_path, killed_task, "ran out of memory")
 
 
 def test_idle_workers_beyond_the_minimum_exit(tmp_path):

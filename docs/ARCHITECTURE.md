@@ -78,8 +78,8 @@ uploaded one by one, and the frontend only checks every 5 s.
   with the reason. Old jobs stay queryable (history, failures, timings).
   This removes Redis from the setup.
 - **Workers**: load the CAD engine once and keep it; are killed and replaced
-  on a timeout, a crash or too much memory (at a limit the job is `failed`,
-  so the web page shows an error); are recycled after N jobs so memory
+  on a timeout, a crash or too much memory (the job is then `failed`, as for
+  any file that cannot be processed, so the web page shows an error); are recycled after N jobs so memory
   stays flat.
 - **No local leftovers**: temp files are deleted when the job ends, so the
   hourly cleanup cron goes away. Nothing kills containers.

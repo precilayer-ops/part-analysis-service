@@ -100,13 +100,24 @@ def test_upload_to_result(service, db, tmp_path):
     assert db["file_processing_jobs"].find_one()["version"] == VERSION
 
 
-def test_a_bad_file_completes_with_the_apps_error(service, tmp_path):
+def test_a_bad_file_fails_with_its_reason(service, db):
     client, _, _ = service
     r = client.post("/api/v1/process", files={"file": ("broken.stp", b"not a step file", "text/plain")})
     answer = client.get(f"/api/v1/check-status/{r.json()['jobId']['id']}").json()
-    assert answer["status"] == "completed"
-    assert answer["result"]["status"] is False and answer["result"]["error"] == "Failed to process files"
-    assert answer["result"]["details"] == "ValueError: Not a readable STEP or IGES file: the input file"
+    reason = "ValueError: Not a readable STEP or IGES file: the input file"
+    assert answer["status"] == "failed"  # (the web page shows an error)
+    assert answer["result"] == {"data": None, "status": False, "error": "Failed to process files", "details": reason}
+    assert db["file_processing_jobs"].find_one()["error"] == reason
+
+
+def test_a_storage_error_fails_the_job(service, db, tmp_path):
+    client, s3, _ = service
+    s3.delete_bucket(Bucket="outputs")
+    with open(_step(tmp_path), "rb") as fh:
+        job = client.post("/api/v1/process", files={"file": ("block.stp", fh, "application/step")}).json()["jobId"]
+    answer = client.get(f"/api/v1/check-status/{job['id']}").json()
+    assert answer["status"] == "failed" and "NoSuchBucket" in answer["result"]["details"]
+    assert db[records.COLLECTIONS["staging"]].count_documents({}) == 0
 
 
 def test_a_file_without_a_solid_fails_with_its_reason(service, tmp_path):
@@ -116,7 +127,7 @@ def test_a_file_without_a_solid_fails_with_its_reason(service, tmp_path):
     with open(_step(tmp_path, BRepBuilderAPI_MakeFace(gp_Pln(), 0, 10, 0, 10).Face()), "rb") as fh:
         r = client.post("/api/v1/process", files={"file": ("face.stp", fh.read(), "application/step")})
     answer = client.get(f"/api/v1/check-status/{r.json()['jobId']['id']}").json()
-    assert answer["result"]["status"] is False and answer["result"]["error"] == "Failed to process files"
+    assert answer["status"] == "failed"
     assert answer["result"]["details"] == "ValueError: The file contains no solid body (nothing to machine)"
 
 
@@ -131,8 +142,7 @@ def test_a_file_over_a_limit_fails_its_job_and_the_next_one_runs(service, db, tm
 
     client.pool.s = dataclasses.replace(s, job_timeout=0)
     answer = upload()
-    assert answer["status"] == "failed" and answer["result"] is None  # (the web page shows an error)
-    assert db["file_processing_jobs"].find_one()["error"] == "timed out after 0 s"
+    assert answer["status"] == "failed" and answer["result"]["details"] == "timed out after 0 s"
     assert db[records.COLLECTIONS["staging"]].count_documents({}) == 0 and os.listdir(s.jobs_dir) == []
     client.pool.s = s
     assert upload()["result"]["status"] is True

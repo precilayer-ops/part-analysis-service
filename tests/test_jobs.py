@@ -50,7 +50,7 @@ def test_complete_and_fail_need_the_owner(db):
     done = store.get(job_id)
     assert done["status"] == COMPLETED and done["result"] == {"x": 1} and "leaseUntil" not in done
     other = store.add("cnc_analysis", {})
-    assert store.fail(store.claim("a")["_id"], "a", "boom")
+    assert store.fail(store.claim("a")["_id"], "a", {"status": False, "details": "boom"})
     assert store.get(other)["status"] == FAILED and store.get(other)["error"] == "boom"
 
 
