@@ -1,5 +1,6 @@
 """Milling faces on blocks built in code."""
 import math
+from types import SimpleNamespace
 
 import pytest
 from OCP.BRep import BRep_Tool
@@ -14,7 +15,7 @@ from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
 
-from featrec import export, milled, milling, summary
+from featrec import blends, export, geom, milled, milling, summary
 from featrec.aag import AAG
 from featrec.loader import extract_solids
 from featrec.pipeline import inspect_body
@@ -259,6 +260,55 @@ def test_chamfers_round_an_inside_corner_are_no_free_flats():
     f = features(chamfer(plate, 1, lambda p: p.Z() > 9.99 and p.X() > 19.99 and p.Y() > 19.99))
     assert len(f["chamferChains"]) == 3
     assert not any(x["isChamfer"] for x in f["freeFlat"])
+
+
+def prism(points, along):
+    """A polygon of points swept along a vector."""
+    wire = BRepBuilderAPI_MakePolygon()
+    for p in points:
+        wire.Add(gp_Pnt(*p))
+    wire.Close()
+    return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Vec(*along)).Shape()
+
+
+def test_notch_with_bevelled_inside_corners_is_one_pocket():
+    notch = prism([(20, -1, 21), (20, -1, 9), (21, -1, 8), (39, -1, 8), (40, -1, 9), (40, -1, 21)], (0, 42, 0))
+    f = features(BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 20), notch).Shape())
+    (pocket,) = f["prismaticMilling"]
+    assert len(pocket["faceIds"]) == 3  # the floor and the two walls
+    assert len(f["chamferChains"]) == 2 and f["endMilling"] == []
+
+
+def test_corner_where_three_chamfers_end_is_a_chamfer():
+    links = {1: [2, 3, 4, 5]}
+    aag = SimpleNamespace(kinds={1: geom.PLANE}, neighbors=lambda f: dict.fromkeys(links[f]))
+    ends = {f: {"sides": [8, 9]} for f in (2, 3, 4)}
+    assert blends._mitre(aag, 1, ends)
+    assert not blends._mitre(aag, 1, {**ends, 4: {"sides": [1, 9]}})  # a face one of them bevels
+    assert not blends._mitre(aag, 1, {f: ends[f] for f in (2, 3)})
+
+
+def test_flats_beside_a_round_notch_go_with_it():
+    mouth = prism([(27, 8, -1), (33, 8, -1), (42, -1, -1), (18, -1, -1)], (0, 0, 10))
+    notch = BRepAlgoAPI_Fuse(mouth, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 8, -1), gp_Dir(0, 0, 1)), 3, 10).Shape())
+    f = features(BRepAlgoAPI_Cut(box(0, 0, 0, 60, 40, 7.5), notch.Shape()).Shape())
+    (pocket,) = f["prismaticMilling"]
+    assert len(pocket["faceIds"]) == 3  # the arc and the two flats at its mouth
+    assert f["sideMilling"] == [] and len(f["freeFlat"]) == 7
+
+
+def test_recess_running_smoothly_into_a_pocket_stays_apart():
+    # A deep slot whose side goes on, above, as the round wall of a shallower pocket.
+    shallow = BRepAlgoAPI_Common(
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, -8, 12), gp_Dir(0, 0, 1)), 13, 10).Shape(),
+        box(10, -30, 12, 30, 60, 10)).Shape()
+    block = BRepAlgoAPI_Cut(box(-30, -30, 0, 70, 50, 20), stadium(-10, 10, 0, 5, 5, 21)).Shape()
+    merged = ShapeUpgrade_UnifySameDomain(BRepAlgoAPI_Cut(block, shallow).Shape())
+    merged.Build()
+    f = features(merged.Shape())
+    deep, wide = sorted(f["prismaticMilling"], key=lambda p: -len(p["faceIds"]))
+    assert not set(deep["faceIds"]) & set(wide["faceIds"])
+    assert [len(p["configurations"][0]["bottomFaces"]) for p in (deep, wide)] == [1, 1]
 
 
 def stadium(x0, x1, y, r, z0, z1):

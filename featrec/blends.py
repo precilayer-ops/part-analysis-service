@@ -352,6 +352,28 @@ def _candidate(aag, fid, chained=()):
             "sized": bevels or uneven, "sides": [nb for nb, _ in rails]}
 
 
+def inside_bevel(aag, fid):
+    """The two planes whose square inside corner a smaller plane bevels at 45
+    degrees (as a chamfer running down into a notch leaves), else None."""
+    if aag.kinds[fid] != geom.PLANE:
+        return None
+    rails = _rails(aag, fid)
+    if len(rails) == 2 and all(aag.kinds[nb] == geom.PLANE and l.kind == CONCAVE
+                               and abs(l.angle - math.pi / 4) < EVEN_TOL
+                               and geom.face_area(aag.face(nb)) > geom.face_area(aag.face(fid)) for nb, l in rails):
+        return [nb for nb, _ in rails]
+    return None
+
+
+def _mitre(aag, fid, chamfers):
+    """Whether the plane is the corner where three or more chamfers end: at
+    most one of its neighbours is something else, and none bevels it."""
+    links = aag.neighbors(fid)
+    near = [chamfers[nb]["sides"] for nb in links if nb in chamfers]
+    return (aag.kinds[fid] == geom.PLANE and len(near) >= 3 and len(links) - len(near) <= 1
+            and not any(fid in sides for sides in near))
+
+
 def recognize_chamfers(aag, exclude, stock):
     """A chamfer is a plane, partial cone or outer cone whose two longest boundaries
     both meet their neighbors at a sharp convex angle (or a plane stepping
@@ -359,7 +381,8 @@ def recognize_chamfers(aag, exclude, stock):
     itself one of the two faces a narrower chamfer bevels (in a run of
     faces all at chamfer angles, such as an octagon, the narrow ones are
     the chamfers). A stock face (on the bounding box) running into a round
-    side is the flat a round was cut to, not a chamfer."""
+    side is the flat a round was cut to, not a chamfer. The bevel of an inside
+    corner, and the corner where three chamfers meet, are chamfers too."""
     faces = [f for f in aag.ids() if f not in exclude and (aag.kinds[f] == geom.PLANE or (
         # A full-turn inner cone is a bore's, not a milled chamfer.
         aag.kinds[f] == geom.CONE and (geom.u_span(aag.face(f)) < 2 * math.pi - HALF_TURN_TOL
@@ -380,6 +403,11 @@ def recognize_chamfers(aag, exclude, stock):
         if fid not in bevelled:
             chamfers[fid] = c
             bevelled.update(c["rails"])
+    for f in faces:
+        if f not in chamfers and (sides := inside_bevel(aag, f)):
+            chamfers[f] = {"width": 0.0, "sized": False, "sides": sides}
+    for f in [f for f in faces if f not in chamfers and _mitre(aag, f, chamfers)]:
+        chamfers[f] = {"width": 0.0, "sized": False, "sides": []}
     out = []
     for f, c in chamfers.items():
         if aag.kinds[f] == geom.CONE and len(aag.neighbors(f)) > 4:

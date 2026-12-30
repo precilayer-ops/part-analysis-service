@@ -315,8 +315,15 @@ def _pockets(aag, cand):
     (or nearly flat) edge joins a face to the group only next to a face that
     is concave or curved inwards: corner blends and the walls they round off
     join, outer rounds between free flats do not. Planes meeting nearly flat
-    (facets of one faceted wall) always join."""
-    seeds = {f for f in cand if _inside_curved(aag, f) or any(
+    (facets of one faceted wall) always join, and so do two whose inside
+    corner a chamfer bevels."""
+    across = {}
+    for c in aag.ids():
+        a, b = blends.inside_bevel(aag, c) or (None, None)
+        if a in cand and b in cand:
+            across.setdefault(a, set()).add(b)
+            across.setdefault(b, set()).add(a)
+    seeds = {f for f in cand if f in across or _inside_curved(aag, f) or any(
         _joins(link) and nb in cand for nb, link in aag.neighbors(f).items())}
     groups, seen = [], set()
     for start in sorted(seeds):
@@ -328,6 +335,7 @@ def _pockets(aag, cand):
             if f in group:
                 continue
             group.add(f)
+            stack += across.get(f, ())
             for nb, link in aag.neighbors(f).items():
                 if nb not in cand or nb in group:
                     continue
@@ -742,6 +750,40 @@ def _join_smooth(aag, groups):
     return list(merged.values())
 
 
+def _closed_walls(aag, group):
+    """The walls (and floor) of each recess in the group closed all round: a
+    floor and the walls standing on its whole outline, or the walls of an
+    opening through a plane."""
+    for f in sorted(group):
+        links = aag.neighbors(f)
+        walls = {nb for nb, l in links.items() if aag.outline(f) & set(l.edges)}
+        if aag.kinds[f] == geom.PLANE and walls and all(links[w].kind == CONCAVE for w in walls):
+            yield walls | {f}
+    for p in sorted({nb for f in group for nb in aag.neighbors(f)} - group):
+        links = aag.neighbors(p)
+        for loop in aag.openings(p) if aag.kinds[p] == geom.PLANE else ():
+            walls = {nb for nb, l in links.items() if loop & set(l.edges)}
+            if walls <= group and all(links[w].kind == CONVEX for w in walls):
+                yield walls
+
+
+def _part_recesses(aag, groups):
+    """A closed recess that only runs smoothly into the rest of its pocket (a
+    wall of it going on as a wall of a larger pocket above) is a pocket of
+    its own."""
+    out = []
+    for group in groups:
+        for recess in list(_closed_walls(aag, group)):
+            rest = group - recess
+            if recess < group and any(
+                    _joins(l) and nb in rest for f in rest for nb, l in aag.neighbors(f).items()) and not any(
+                    l.kind == CONCAVE and nb in rest for f in recess for nb, l in aag.neighbors(f).items()):
+                out.append(recess)
+                group = rest
+        out.append(group)
+    return out
+
+
 def _cross_rounds(aag, rays, groups):
     """Outer rounds of a pocket lying across every axis it is machined along
     (rounding the edge of its rim): fillets, not pocket faces."""
@@ -857,9 +899,11 @@ def _turned_edge_rounds(aag, group, turned, free, grouped):
 
 def _blunt_bevel(aag, fid):
     """The width of a plane bevelling a square corner evenly between two
-    planes (whether long enough for a chamfer or not); None for any other."""
+    planes, or a plane and an inside arc (whether long enough for a chamfer
+    or not); None for any other."""
     rails = [link for nb, link in aag.neighbors(fid).items() if link.kind == CONVEX
-             and aag.kinds[nb] == geom.PLANE and abs(link.angle - math.pi / 4) < blends.EVEN_TOL]
+             and (aag.kinds[nb] == geom.PLANE or _inside_curved(aag, nb))
+             and abs(link.angle - math.pi / 4) < blends.EVEN_TOL]
     if aag.kinds[fid] != geom.PLANE or len(rails) != 2:
         return None
     return geom.face_area(aag.face(fid)) / max(
@@ -883,7 +927,7 @@ def _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped):
     out = set()
     for c in sorted({nb for f in group for nb in aag.neighbors(f)} & free):
         links = aag.neighbors(c)
-        if not _parallel(aag, c, axis):
+        if not _parallel(aag, c, axis) or blends.inside_bevel(aag, c):
             continue
         width = 0.0 if c in chamfer_faces and aag.kinds[c] == geom.PLANE else _blunt_bevel(aag, c)
         if width is not None:
@@ -925,7 +969,7 @@ def recognize(aag, box, exclude, chamfer_faces, turning_axis=None):
         # Without them the pockets they joined fall apart.
         cand -= rim_fillets
         groups, blocked = grouping(cand)
-    groups = _join_wall_rounds(aag, groups, cand)
+    groups = _part_recesses(aag, _join_wall_rounds(aag, groups, cand))
     grouped = set().union(*groups)
     free = cand - stock - grouped
     pockets, shoulders, end_milling, side_walls, owned = [], [], [], [], set()

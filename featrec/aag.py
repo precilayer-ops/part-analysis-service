@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
 from OCP.BRepTools import BRepTools
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_WIRE
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
@@ -50,7 +50,20 @@ class AAG:
 
     def outline(self, fid):
         """The edge ids of the face's outer boundary (not of the holes in it)."""
-        out, exp = set(), TopExp_Explorer(BRepTools.OuterWire_s(self.face(fid)), TopAbs_EDGE)
+        return self._wire_edges(BRepTools.OuterWire_s(self.face(fid)))
+
+    def openings(self, fid):
+        """The edge ids of each hole in the face."""
+        face, out = self.face(fid), []
+        outer, exp = BRepTools.OuterWire_s(face), TopExp_Explorer(face, TopAbs_WIRE)
+        while exp.More():
+            if not exp.Current().IsSame(outer):
+                out.append(self._wire_edges(exp.Current()))
+            exp.Next()
+        return out
+
+    def _wire_edges(self, wire):
+        out, exp = set(), TopExp_Explorer(wire, TopAbs_EDGE)
         while exp.More():
             out.add(self.edge_map.FindIndex(exp.Current()))
             exp.Next()

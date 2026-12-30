@@ -196,7 +196,9 @@ chamfer angle (a ramp, met by no smooth edge) is a chamfer, and the plane at
 its foot is end milled; an even convex bevel shorter than 1.5 times its width
 is a free flat only; a bevel cone round a bore whose rim slots cut up (more
 than four neighbours) is reported as nothing; a chamfer bevelling unevenly
-in a chain is no free flat. Chamfers are listed as the image lists them:
+in a chain is no free flat. The 45-degree bevel of a square inside corner,
+and the small corner where three chamfers end, are chamfers without a size
+(235, 236). Chamfers are listed as the image lists them:
 touching ones together, each group by its lowest face id (46 of 46 bodies).
 Left: drafted walls (10 and 80 degrees) the image takes as chamfers on 1020
 and as pocket walls on 1103 and 1110, with nothing to tell them apart, and
@@ -211,8 +213,8 @@ floor has walls on both sides (a channel, not an open step). Pocket axes
 are always principal (the image has no tilted one in 232): a tilted floor is
 end milled instead, and so is any face left in no configuration. A floor in
 a through cut counts when the cut's walls stand on it. A profile cut takes
-in the chamfer strips, 45-degree flats too short for chamfers (348, 769) and
-outer rounds along its rim; pockets that run into
+in the chamfer strips, 45-degree flats too short for chamfers (beside a flat
+or a round wall: 348, 769) and outer rounds along its rim; pockets that run into
 each other smoothly are one; nearly flat edges (under 3 degrees) grow a
 pocket as smooth ones do. A shoulder side may be several coplanar planes,
 sized along its inner edge; a step faced by turning (its floor square to the
@@ -231,7 +233,8 @@ to 67/81); the rest come from chamfers (229, 949, 1156).
 
 Pocket grouping, also read from the image's outputs: a concave edge of about
 45 degrees (30 to 60) does not join a pocket, since walls meet floors and
-each other square; a bevel cut off that way (planes and cones at 45 degrees
+each other square, but two planes whose square inside corner a bevel cuts
+off are one pocket (235, 236); a bevel cut off that way (planes and cones at 45 degrees
 round a slot's edge) is no pocket, and its flat sides are end milled. A lone
 piece of a bore that a slot or slit runs into joins the pockets it meets
 whose faces run along the bore's axis (the bore and the slot are one cut);
@@ -286,9 +289,9 @@ in the image), `no_of_features` matches on 213 (71%) and the pocket count on
 and 117.
 
 Where pockets still differ, the image builds one pocket per group of floors:
-a wall can belong to two pockets (1258), and a pocket sunk into another's
-floor stays apart even when their walls run into each other smoothly (1378).
-Ours is one pocket per connected group of faces. The image is also not
+a wall can belong to two pockets (1258). Ours is one pocket per connected
+group of faces, except that a recess with walls all round stays apart when it
+only runs smoothly into the pocket above it (1378). The image is also not
 consistent on faceted walls: it recognizes 140's, but leaves 474's and a
 faceted test part unrecognized.
 
