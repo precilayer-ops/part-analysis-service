@@ -61,7 +61,8 @@ def inspect_body(solid):
         milling_features["shafts"] = milling.recognize_shafts(aag)
         milled_faces = milled.recognize(aag, meshes, box, milling_features,
                                         {f for h in hole_list for f in h["faceIds"]})
-    access, warnings = dfm.accessibility(aag)
+    # (the SDK checks no face or edge of a CNC_LATHE body: it is all turned)
+    access, warnings = dfm.accessibility(aag, meshes, set(aag.ids()) if body_type == "CNC_LATHE" else turned)
     features = {
         **lathe_features,
         "holes": hole_list,
@@ -131,7 +132,8 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
                 stem = export.body_file_stem(out_stem, part["id"], index)
                 if gltf:
                     export.write_glb(f"{stem}.glb", meshes, "SOLID")
-                    access = export.accessibility_groups(solid, lines, body.get("semanticCodes", {}).get("warnings", []))
+                    access = export.accessibility_groups(solid, meshes, lines,
+                                                         body.get("semanticCodes", {}).get("warnings", []))
                     export.write_groups_glb(f"{stem}_dfm.glb", "DFM Analysis", access + issues, export.DFM_COLORS)
                     if profile is not None:
                         export.write_groups_glb(f"{stem}_turning.glb", "cells", profile.meshes(), export.CELL_COLORS)

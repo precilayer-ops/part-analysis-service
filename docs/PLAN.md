@@ -120,9 +120,9 @@ Every output file and JSON field the image writes is produced; the match
 figures per field, on all 121 reference parts, are in the README ("Status
 vs the `cnc-2025.2` image"), with what is left. DFM edge and vertex
 accessibility and warnings 2201 and 2203 match the image on every reference
-body, issue meshes included, and so does `extras.latheObstructions`. Not
-done: inaccessible faces (2202: a reach test matches test parts but flags 61
-real bodies the image does not; see the README). Bore threads need nothing: the
+body, issue meshes included, and so does `extras.latheObstructions`.
+Inaccessible faces (2202) followed on 2026-12-30, with the edges the image
+flags on other parts (see the README). Bore threads need nothing: the
 image's thread lists are empty on all 121 parts.
 
 ## 3. Side by side

@@ -325,22 +325,27 @@ The pieces below 0.5 mm thickness or 1 mm clearance are the `_dfm.glb`'s
 "Thickness issues" and "Clearance issues", drawn red, as the image draws
 them (same nodes; the area drawn is the area reported).
 
-Accessibility (`dfm` face, edge and vertex keys, warnings 2201 and 2203, and
-the `_dfm.glb`'s "Edge issues" lines and "Vertex issues" points): a concave
-edge is inaccessible when its faces close in past square (an undercut) or
-it is shorter than 0.001 mm (counted once for each of its two faces, as the
-image counts it); a corner is impossible when every edge at it is concave.
-Same values, ids and warnings as the image on all 123 reference bodies but
-one, and the same issue meshes (exact points on 1110 and 1170; on 1156 the
-image splits slightly curved edges into 2 segments where our mesh has 1).
-Not produced: inaccessible faces (2202 and "Face issues"). A test of faces no
-ray along the part's axes (or its own hole axes and plane normals) can reach
-matches the image on test parts built for it (a blind T-slot, a sealed void,
-a groove in a bore, a lip over a pocket: same faces, areas within 0.3%), but
-on 420 real parts it flags 61 bodies the image does not (mostly bore and
-hole faces), and on bore grooves the image itself is not consistent (the
-walls only, the floor only, or all). Shipped as it is, it would mostly warn
-falsely.
+Accessibility (`dfm` face, edge and vertex keys, warnings 2201, 2202 and
+2203, and the `_dfm.glb`'s "Face issues", "Edge issues" and "Vertex issues"):
+
+- a concave edge is inaccessible when its faces close in past square (an
+  undercut, counted once), or when at some spot on it no tool comes straight
+  in, square onto either face or along the round hole it goes around (counted
+  once for each of its two faces, as the image counts it). On 645 parts: the
+  same edges as the image on 630, and all 49 parts it flags. Only we flag 1365
+  (96 edges the image leaves out, unexplained), 1400 and one lathe part we
+  take for a milled one;
+- a face is inaccessible when no straight tool sees it along any of the part's
+  axes, from more than an eighth of 16 spots on it (this needs the compiled
+  ray caster). Of the 8 of those parts the image flags, 6 are found. The
+  misses: 1367 (modelled threads the image does not know for threads) and 1403
+  (19 faces in the open, unexplained). Only we flag five parts, each with a
+  sliver no tool gets into (819, 820, 951, 1205, 1238). In a bore's groove the
+  image flags the walls, the floor or all; we flag all;
+- a corner is impossible when every edge at it is concave.
+
+Turned faces and modelled threads (freeform faces that meet in a concave
+spiral) need no mill, so they are left out of the face and edge checks.
 
 `semanticCodes.warnings`: the image warns of a thickness issue (2204) when
 some area is thinner than 0.5 mm and of a clearance issue (2205) when some is
@@ -350,8 +355,8 @@ same rule to our DFM values. Same warnings on 117 of 121 parts. Misses:
 1.03 mm), 1130 (a wall at the 0.5 mm limit itself: the image warns, we
 measure 0.513 mm) and 513 (thin and tight areas under 0.1 mm² that our
 sampling misses).
-Impossible corners (2201) and inaccessible edges (2203): see Accessibility
-above.
+Impossible corners (2201), inaccessible faces (2202) and edges (2203): see
+Accessibility above.
 
 Turning profile (`nvFeatures` and `_turning.glb`, on turned bodies): the
 body is cut by a half-plane through the axis; the cut that crosses no milled
@@ -377,5 +382,3 @@ turning axis that a face that is not turned meets smoothly or in a concave
 corner (a milled feature cutting into it), with the length along the axis
 of the edges where they meet. As the image on all 123 reference bodies (one,
 433, has any: 9 faces, lengths exact).
-
-Todo: inaccessible faces (2202; one reference body).

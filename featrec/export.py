@@ -192,7 +192,12 @@ def _tiled_mesh(face):
     """The mesh of a crowded plane, made tile by tile."""
     tiles = _tiles(face)
     BRepMesh_IncrementalMesh(tiles, MESH_DEFLECTION, False, MESH_ANGLE, True)
-    meshes = [_face_mesh(TopoDS.Face_s(t)) for t in _mapped(tiles, TopAbs_FACE)]
+    return merged([_face_mesh(TopoDS.Face_s(t)) for t in _mapped(tiles, TopAbs_FACE)])
+
+
+def merged(meshes):
+    """One mesh of several (positions, normals, triangles)."""
+    meshes = [m for m in meshes if len(m[2])]
     starts = np.cumsum([0] + [len(p) for p, _, _ in meshes])
     return (np.concatenate([p for p, _, _ in meshes]), np.concatenate([n for _, n, _ in meshes]),
             np.concatenate([t + int(k) for (_, _, t), k in zip(meshes, starts)]).astype(np.uint32))
@@ -318,13 +323,17 @@ DFM_COLORS = {"Face issues": (1.0, 0.0, 0.0), "Edge issues": (1.0, 0.0, 0.0), "V
 GROUP_MODES = {"Edge issues": 1, "Vertex issues": 0}  # glTF LINES and POINTS (triangles otherwise)
 
 
-def accessibility_groups(solid, lines, warnings):
-    """The DFM GLB's "Edge issues" and "Vertex issues" groups for a body's
-    inaccessible-edge (2203) and impossible-corner (2201) warnings; lines
-    are its edge_lines. An edge is drawn as its segments; the SDK leaves
-    the last point out (so the last segment is not drawn), and so do we."""
+def accessibility_groups(solid, meshes, lines, warnings):
+    """The DFM GLB's "Face issues", "Edge issues" and "Vertex issues" groups
+    for a body's inaccessible-face (2202), inaccessible-edge (2203) and
+    impossible-corner (2201) warnings; meshes are its face_meshes and lines
+    its edge_lines. An edge is drawn as its segments; the SDK leaves the last
+    point out (so the last segment is not drawn), and so do we."""
     found = {w["code"]: w for w in warnings}
     groups = []
+    if 2202 in found:  # (one warning for each group of faces)
+        groups.append(("Face issues", [merged([meshes[f - 1] for w in warnings if w["code"] == 2202
+                                               for f in w["faceIds"]])]))
     if 2203 in found:
         points = [p for e in found[2203]["edgeIds"] if e in lines
                   for a, b in zip(lines[e][:-1], lines[e][1:]) for p in (a, b)]

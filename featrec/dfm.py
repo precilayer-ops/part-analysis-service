@@ -13,29 +13,32 @@ area is the reported area."""
 import math
 
 import numpy as np
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+from OCP.gp import gp_Pnt, gp_Vec
 
-from . import geom, raycast
+from . import export, geom, raycast
 from .aag import CONCAVE
+from .milling import TANGENT, Rays
 
 REF_THICKNESS = 0.5  # mm, the app's -tx
 REF_CLEARANCE = 1.0  # mm, the app's -cx
 SAMPLE_FRACTION = 1e-2  # sample spacing, as a fraction of the diagonal
 RAY_EPS = 1e-7  # hits closer than this fraction of the diagonal are the start face
-MIN_EDGE = 1e-3  # mm: a concave edge shorter than this cannot be cut
 SQUARE = math.pi / 2 + math.radians(0.5)  # concave angle beyond square: an undercut
+EDGE_SPOTS = (0.1, 0.5, 0.9)  # where along an edge the ways in are tried
+EDGE_OFF = 0.01  # mm: rays to an edge start this far off its faces
+AROUND = 0.7  # an edge goes around an axis when the cosine between them is below this
+INTO = 0.02  # a way in leans into a face when it goes against its normal by more than this
+SPOTS = 16  # on each face, looked at for its accessibility
+SEEN = 1 / 8  # the share of them that may be seen on a face still out of reach
+OFF_MESH, MAX_OFF_MESH = 1e-4, 0.02  # the spots' distance off the face: of the diagonal, and at most in mm
+SAME_AXIS = 0.9999  # cosine
+LOOKS = 20000  # faces times directions cast at once
 R2_A, R2_B = 0.7548776662466927, 0.5698402909980532  # R2 low-discrepancy sequence
-
-
-def _merge(meshes):
-    meshes = [m for m in meshes if len(m[2])]
-    offsets = np.cumsum([0] + [len(p) for p, _, _ in meshes])[:-1]
-    points = np.concatenate([p for p, _, _ in meshes])
-    normals = np.concatenate([n for _, n, _ in meshes])
-    triangles = np.concatenate([t.astype(np.int64) + o for (_, _, t), o in zip(meshes, offsets)])
-    return points, normals, triangles
 
 
 def samples(points, normals, triangles, spacing):
@@ -102,7 +105,7 @@ def analyze(meshes):
     """({"thicknessAnalysis": ..., "clearanceAnalysis": ...}, issues) for a
     body, from its face meshes (export.face_meshes). issues: the DFM GLB's
     groups [(name, [(positions, normals, triangles)])], those with samples below."""
-    points, normals, triangles = _merge(meshes)
+    points, normals, triangles = export.merged(meshes)
     if not len(triangles):
         return {"thicknessAnalysis": _summary(np.zeros(0), np.zeros(0), REF_THICKNESS, "Thickness"),
                 "clearanceAnalysis": _summary(np.zeros(0), np.zeros(0), REF_CLEARANCE, "Clearance")}, []
@@ -137,17 +140,116 @@ def warnings(result):
 
 
 
-def accessibility(aag):
-    """(the accessibility part of body["dfm"], its warnings). An edge is
-    inaccessible when it is concave and either its faces close in past
-    square (an undercut no end mill reaches) or it is shorter than MIN_EDGE;
-    a corner is impossible when every edge at it is concave (walls meeting
-    sharp, which a round tool cannot cut). Faces are never inaccessible here,
-    as on all the SDK's outputs seen. Ids are the SDK's (1-based map order)."""
-    concave = {e: l.angle for f in aag.ids() for nb, l in aag.neighbors(f).items()
-               if l.kind == CONCAVE for e in l.edges}
-    short = {e for e in concave if geom.edge_length(aag.edge(e)) < MIN_EDGE}
-    edges = sorted(e for e, angle in concave.items() if angle > SQUARE or e in short)
+def _threads(aag):
+    """The faces of modelled threads: freeform faces that meet in a concave
+    spiral (a flank and the root), and the faces that only close such a
+    groove's ends."""
+    spirals = {f for f in aag.ids() if aag.kinds[f] == geom.FREEFORM
+               for nb, link in aag.neighbors(f).items() if link.kind == CONCAVE and aag.kinds[nb] == geom.FREEFORM
+               and any(BRepAdaptor_Curve(aag.edge(e)).GetType() not in (GeomAbs_Line, GeomAbs_Circle)
+                       for e in link.edges)}
+    inner = {f: {nb for nb, link in aag.neighbors(f).items() if link.kind == CONCAVE} for f in aag.ids()}
+    return spirals | {f for f in aag.ids() if inner[f] and inner[f] <= spirals}
+
+
+def _blocked_edges(aag, rays, exempt):
+    """(undercuts, blocked): the concave edges no milling tool can cut. An
+    undercut's faces close in past square. Any other edge is blocked when at
+    some spot on it no tool comes straight in: not square onto either of its
+    faces (an end mill's corner cuts it), nor along the axis of the round
+    hole it goes around (a drill's tip or a counterbore does). Edges between
+    two exempt faces are left out."""
+    undercuts, blocked = [], []
+    for f in aag.ids():
+        for nb, link in aag.neighbors(f).items():
+            if nb < f or link.kind != CONCAVE or link.angle <= TANGENT or (f in exempt and nb in exempt):
+                continue
+            if link.angle > SQUARE:
+                undercuts += link.edges
+            else:
+                blocked += [e for e in link.edges if not _cuttable(aag, rays, e, (f, nb))]
+    return undercuts, blocked
+
+
+def _cuttable(aag, rays, eid, fids):
+    """True when at every spot tried on the edge a tool comes straight in."""
+    curve = BRepAdaptor_Curve(aag.edge(eid))
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    sides = [(aag.face(f), BRepAdaptor_Surface(aag.face(f), False), aag.edge(eid)) for f in fids]
+    axes = [gp_Vec(geom.axis_of(aag.face(f))[1]) for f in fids
+            if aag.kinds[f] in (geom.CYLINDER, geom.CONE) and geom.is_internal(aag.face(f))]
+    axes += [a.Reversed() for a in axes]
+    for spot in EDGE_SPOTS:
+        t = first + (last - first) * spot
+        p, along = gp_Pnt(), gp_Vec()
+        curve.D1(t, p, along)
+        normals = [aag.normal_on_edge(*side, t) for side in sides]
+        if None in normals or along.Magnitude() < 1e-12:
+            continue
+        along.Normalize()
+        for n in normals:
+            p.Translate(n.Multiplied(EDGE_OFF))
+        ways = [a for a in axes if abs(a.Dot(along)) < AROUND and all(a.Dot(n) > -INTO for n in normals)]
+        if all(rays.blocked(p, way) for way in ways + normals):
+            return False
+    return True
+
+
+def _spots(positions, normals, triangles):
+    """(points, unit normals): SPOTS points spread evenly over a face's mesh."""
+    corners = positions[triangles]
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    j = np.arange(SPOTS) + 0.5
+    pick = np.searchsorted(np.cumsum(area), j / SPOTS * area.sum()).clip(max=len(area) - 1)
+    root, r2 = np.sqrt((j * R2_A) % 1.0), (j * R2_B) % 1.0  # (as in samples)
+    w = np.stack([1 - root, root * (1 - r2), root * r2], axis=1)
+    return (np.einsum("pw,pwx->px", w, corners[pick]),
+            _unit(np.einsum("pw,pwx->px", w, normals[triangles[pick]])))
+
+
+def _hidden_faces(meshes, axes, exempt):
+    """The faces, but for the exempt ones, that no straight tool sees along
+    any of the part's axes (x, y, z and `axes`, both ways): all but SEEN of
+    the spots on them are in the dark. axes: {face id: its axis} of the
+    round faces."""
+    fids = [f for f, mesh in enumerate(meshes, 1) if f not in exempt and len(mesh[2])]
+    if not fids:
+        return []
+    points, normals = (np.stack(x) for x in zip(*(_spots(*meshes[f - 1]) for f in fids)))
+    vertices, _, triangles = export.merged(meshes)
+    diag = float(np.linalg.norm(vertices.max(axis=0) - vertices.min(axis=0)))
+    starts = points + normals * min(OFF_MESH * diag, MAX_OFF_MESH)
+    main = np.eye(3)
+    every = main
+    for d in axes.values():
+        if np.abs(every @ d).max() < SAME_AXIS:
+            every = np.vstack([every, d])
+    lit = np.zeros(points.shape[:2], dtype=bool)
+    # Nearly every face is seen along x, y or z or its own axis: only the few
+    # others are looked at along all the axes.
+    for ways in (lambda f: main, lambda f: [axes[f]] if f in axes else [], lambda f: every):
+        looks = [(i, d) for i in np.nonzero(lit.mean(axis=1) <= SEEN)[0] for way in ways(fids[i]) for d in (way, -way)]
+        for at in range(0, len(looks), LOOKS):
+            which, dirs = (np.array(x) for x in zip(*looks[at:at + LOOKS]))
+            look, spot = np.nonzero(np.einsum("lsx,lx->ls", normals[which], dirs) > -1e-4)
+            dist, _ = raycast.nearest_hits(vertices[triangles], starts[which[look], spot], dirs[look], RAY_EPS * diag)
+            free = np.isinf(dist)
+            lit[which[look[free]], spot[free]] = True
+    return [f for f, share in zip(fids, lit.mean(axis=1)) if share <= SEEN]
+
+
+def accessibility(aag, meshes, turned=frozenset()):
+    """(the accessibility part of body["dfm"], its warnings): the faces and
+    concave edges no milling tool can reach, and the impossible corners,
+    where every edge is concave (walls meeting sharp, which a round tool
+    cannot cut). `turned` faces, cut on the lathe, and those of modelled
+    threads need no mill to reach them. The faces are looked at on their
+    meshes (export.face_meshes), which needs the compiled ray caster: without
+    it they are left out. Ids are the SDK's (1-based map order)."""
+    concave = {e for f in aag.ids() for link in aag.neighbors(f).values() if link.kind == CONCAVE for e in link.edges}
+    exempt = turned | _threads(aag)
+    undercuts, blocked = _blocked_edges(aag, Rays(aag), exempt)
+    edges = sorted(undercuts + blocked)
     vertices = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(aag.solid, TopAbs_VERTEX, vertices)
     vertex_edges = TopTools_IndexedDataMapOfShapeListOfShape()
@@ -158,22 +260,40 @@ def accessibility(aag):
     for i in range(1, vertices.Extent() + 1):
         v = vertices.FindKey(i)
         at = {aag.edge_map.FindIndex(e) for e in vertex_edges.FindFromKey(v)}
-        if len(at) >= 3 and at <= concave.keys():
+        if len(at) >= 3 and at <= concave:
             corners.append(i)
             faces |= {aag.face_map.FindIndex(f) for f in vertex_faces.FindFromKey(v)}
-    result = {
-        "faceAccessibility": {"inaccessibleArea": 0, "numInaccessibleFaces": 0},
-        "edgeAccessibility": {"inaccessibleLength": sum(geom.edge_length(aag.edge(e)) for e in edges),
-                              # A short edge is counted once for each of its two faces
-                              # (as the SDK counts them, seen on one body: 085DAP1110).
-                              "numInaccessibleEdges": len(edges) + len(short)},
-        "vertexAccessibility": {"numInaccessibleVertices": len(corners)},
-    }
-    warnings = []
+    result, warnings = {}, []
     if corners:
         warnings.append({"code": 2201, "label": "cncCode_PartBody_Warn_ImpossibleCorner",
                          "faceIds": sorted(faces), "vertexIds": corners})
+    if raycast.available:
+        round_faces = {f: np.array(geom.axis_of(aag.face(f))[1].Coord()) for f in aag.ids()
+                       if aag.kinds[f] in (geom.CYLINDER, geom.CONE)}
+        hidden = _hidden_faces(meshes, round_faces, exempt)
+        result["faceAccessibility"] = {"inaccessibleArea": sum(geom.face_area(aag.face(f)) for f in hidden),
+                                       "numInaccessibleFaces": len(hidden)}
+        warnings += [{"code": 2202, "label": "cncCode_PartBody_Warn_InaccessibleFaces", "faceIds": group}
+                     for group in _joined(aag, hidden)]
     if edges:
         warnings.append({"code": 2203, "label": "cncCode_PartBody_Warn_InaccessibleEdges", "edgeIds": edges})
+    result |= {
+        "edgeAccessibility": {"inaccessibleLength": sum(geom.edge_length(aag.edge(e)) for e in edges),
+                              # (the SDK counts a blocked edge once for each of its two faces)
+                              "numInaccessibleEdges": len(undercuts) + 2 * len(blocked)},
+        "vertexAccessibility": {"numInaccessibleVertices": len(corners)},
+    }
     return result, warnings
 
+
+def _joined(aag, fids):
+    """The faces in groups that touch, each sorted."""
+    left, groups = set(fids), []
+    while left:
+        group, grow = set(), {min(left)}
+        while grow:
+            group |= grow
+            grow = {nb for f in grow for nb in aag.neighbors(f)} & left - group
+        left -= group
+        groups.append(sorted(group))
+    return groups

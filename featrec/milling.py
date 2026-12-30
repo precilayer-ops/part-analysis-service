@@ -16,7 +16,7 @@ import math
 from collections import OrderedDict
 
 import numpy as np
-from OCP.Bnd import Bnd_Box
+from OCP.Bnd import Bnd_Box, Bnd_Box2d
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
@@ -28,7 +28,7 @@ from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
 from OCP.ElSLib import ElSLib
 from OCP.GProp import GProp_GProps
 from OCP.IntCurvesFace import IntCurvesFace_Intersector
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN, TopAbs_OUT, TopAbs_VERTEX
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN, TopAbs_OUT, TopAbs_VERTEX, TopAbs_WIRE
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
@@ -48,6 +48,7 @@ REACH_GRID = 3  # sample points per face side for the reachability test
 REACH_GRID_MAX = 27  # finer grids (x3) are tried while no point lands inside the face
 REACH_START = 1e-3  # mm: rays start this far off the face
 RAY_BOX_GAP = 1e-3  # mm: face boxes are enlarged by this before the ray test
+MANY_OPENINGS = 20  # on a plane: see _plane_inside
 RAY_CACHE = 2000  # face intersectors (and plane classifiers) kept between rays
 FULL_TURN = 2 * math.pi - math.radians(2.0)
 OFF_FACE = 0.05  # mm: the SDK's side access rays (and a plane's opposite face) start this far off the face
@@ -67,6 +68,7 @@ class Rays:
         self.aag = aag
         lo, hi = [], []
         self.planes = {}
+        self.freeform = {fid for fid in aag.ids() if aag.kinds[fid] == geom.FREEFORM}
         for fid in aag.ids():
             if aag.kinds[fid] == geom.PLANE:
                 self.planes[fid] = BRepAdaptor_Surface(aag.face(fid)).Plane()
@@ -99,9 +101,9 @@ class Rays:
                 t = gp_Vec(line.Location(), plane.Location()).Dot(gp_Vec(plane.Axis().Direction())) / along
                 if t < REACH_START:
                     return []
-                inside = self._cached(("in", fid), lambda: BRepTopAdaptor_FClass2d(self.aag.face(fid), 1e-6))
+                inside = self._cached(("in", fid), lambda: _plane_inside(self.aag.face(fid)))
                 u, v = ElSLib.Parameters_s(plane, line.Location().Translated(gp_Vec(direction).Multiplied(t)))
-                return [t] if inside.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT else []
+                return [t] if inside(gp_Pnt2d(u, v)) else []
         isect = self._cached(fid, lambda: IntCurvesFace_Intersector(self.aag.face(fid), 1e-6))
         isect.Perform(line, REACH_START, 1e9)
         return [isect.WParameter(k) for k in range(1, isect.NbPnt() + 1)]
@@ -128,10 +130,11 @@ class Rays:
         hit = hit[np.argsort(t_near[hit])]
         return gp_Lin(p, gp_Dir(*d)), [int(i) + 1 for i in hit], t_near[hit]
 
-    def _blocked(self, p, direction):
+    def blocked(self, p, direction):
         """True when the ray from p along the direction meets the part."""
         line, fids, _ = self._crossed(p, direction)
-        return any(self._meets(fid, line) for fid in fids)
+        # (the freeform faces last: a ray against one takes a hundred times longer)
+        return any(self._meets(fid, line) for fid in sorted(fids, key=self.freeform.__contains__))
 
     def distance(self, p, direction):
         """How far the ray from p along the direction goes before it meets
@@ -152,7 +155,7 @@ class Rays:
         points = [p for _, _, p in _sample_points(aag.face(fid))]
         free = blocked = 0
         for p in points:  # stop as soon as the majority is known
-            if self._blocked(p, direction):
+            if self.blocked(p, direction):
                 blocked += 1
             else:
                 free += 1
@@ -175,7 +178,47 @@ class Rays:
             for u, v, p in _sample_points(face):
                 n = geom.face_normal_at(face, u, v)
                 points.append(p.Translated(n.Normalized().Multiplied(OFF_FACE)) if n else p)
-        return [a for a in axes if points and not any(self._blocked(p, a) for p in points)]
+        return [a for a in axes if points and not any(self.blocked(p, a) for p in points)]
+
+
+def _plane_inside(face):
+    """A test for points (u, v) on a plane face: True inside it and on its
+    boundary. On a plane with MANY_OPENINGS the general classifier takes
+    milliseconds a point: there only the openings whose box holds the point
+    are looked at."""
+    outer = BRepTools.OuterWire_s(face)
+    openings = []
+    exp = TopExp_Explorer(face, TopAbs_WIRE)
+    while exp.More():
+        if not exp.Current().IsSame(outer):
+            openings.append(TopoDS.Wire_s(exp.Current()))
+        exp.Next()
+    if len(openings) < MANY_OPENINGS:
+        whole = BRepTopAdaptor_FClass2d(face, 1e-6)
+        return lambda p: whole.Perform(p) != TopAbs_OUT
+
+    def filled(wire):
+        return BRepTopAdaptor_FClass2d(BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(face), wire).Face(), 1e-6)
+
+    boxes = np.empty((len(openings), 4))
+    for k, wire in enumerate(openings):
+        box = Bnd_Box2d()
+        BRepTools.AddUVBounds_s(face, wire, box)
+        boxes[k] = box.Get()
+    outline, cut = filled(outer), {}
+
+    def inside(p):
+        if outline.Perform(p) == TopAbs_OUT:
+            return False
+        u, v = p.X(), p.Y()
+        for k in np.nonzero((boxes[:, 0] <= u) & (boxes[:, 1] <= v) & (u <= boxes[:, 2]) & (v <= boxes[:, 3]))[0]:
+            if k not in cut:
+                cut[k] = filled(openings[k])
+            if cut[k].Perform(p) == TopAbs_IN:
+                return False
+        return True
+
+    return inside
 
 
 def _sample_points(face):

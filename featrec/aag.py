@@ -63,7 +63,7 @@ class AAG:
         return self._sweeps[fid]
 
     @staticmethod
-    def _normal_on_edge(face, surf, edge, t):
+    def normal_on_edge(face, surf, edge, t):
         """Face normal at edge parameter t, read through the edge's curve on
         that face (much faster than projecting onto freeform surfaces)."""
         uv = BRepAdaptor_Curve2d(edge, face).Value(t)
@@ -76,8 +76,8 @@ class AAG:
         p, t = geom.edge_mid(oe)
         curve = BRepAdaptor_Curve(oe)
         mid = (curve.FirstParameter() + curve.LastParameter()) / 2
-        n1 = self._normal_on_edge(*side1, mid)
-        n2 = self._normal_on_edge(*side2, mid)
+        n1 = self.normal_on_edge(*side1, mid)
+        n2 = self.normal_on_edge(*side2, mid)
         if n1 is None or n2 is None or t.Magnitude() < 1e-12:
             return SMOOTH, 0.0
         angle = n1.Angle(n2)
