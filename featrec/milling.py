@@ -41,6 +41,7 @@ ANG_TOL = 1e-3  # rad
 BOX_TOL = 1e-3  # mm
 AXES = (gp_Vec(1, 0, 0), gp_Vec(0, 1, 0), gp_Vec(0, 0, 1))
 BEVEL = (math.radians(30), math.radians(60))  # concave edge angles that do not join a pocket
+BLUNT = 2  # a flat more than this many times wider than a cut's end wall is no bevel of it
 STUB = 10  # an end wall this many times shorter than the other is a stub, no wall to chamfer
 TANGENT = math.radians(3.0)  # an edge this nearly flat grows a pocket as a smooth one does
 REACH_GRID = 3  # sample points per face side for the reachability test
@@ -606,12 +607,7 @@ def _on_inner_loop(aag, fid):
     for nb, link in aag.neighbors(fid).items():
         if aag.kinds[nb] != geom.PLANE:
             continue
-        outer = []
-        exp = TopExp_Explorer(BRepTools.OuterWire_s(aag.face(nb)), TopAbs_EDGE)
-        while exp.More():
-            outer.append(exp.Current())
-            exp.Next()
-        if any(not any(aag.edge(e).IsSame(o) for o in outer) for e in link.edges):
+        if not set(link.edges) <= aag.outline(nb):
             return True
     return False
 
@@ -816,11 +812,23 @@ def _turned_edge_rounds(aag, group, turned, free, grouped):
     return out
 
 
+def _blunt_bevel(aag, fid):
+    """The width of a plane bevelling a square corner evenly between two
+    planes (whether long enough for a chamfer or not); None for any other."""
+    rails = [link for nb, link in aag.neighbors(fid).items() if link.kind == CONVEX
+             and aag.kinds[nb] == geom.PLANE and abs(link.angle - math.pi / 4) < blends.EVEN_TOL]
+    if aag.kinds[fid] != geom.PLANE or len(rails) != 2:
+        return None
+    return geom.face_area(aag.face(fid)) / max(
+        sum(geom.edge_length(aag.edge(e)) for e in link.edges) for link in rails)
+
+
 def _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped):
     """Faces a profile cut through the part (one axis, walls only) takes in
     from its rim, cut with its walls: chamfers running along its axis at its
     mouth, beside the shorter of its two end walls (or either when they
-    match), and outer rounds along it that one of its walls runs smoothly
+    match), flats bevelling the corner there too short to be chamfers, and
+    outer rounds along it that one of its walls runs smoothly
     into, every other side of them on the stock or a pocket."""
     configs = pocket["configurations"]
     if len(configs) != 1 or configs[0]["bottomFaces"] or configs[0]["axis"] is None:
@@ -834,9 +842,10 @@ def _profile_edges(aag, group, pocket, stock, free, chamfer_faces, grouped):
         links = aag.neighbors(c)
         if not _parallel(aag, c, axis):
             continue
-        if c in chamfer_faces and aag.kinds[c] == geom.PLANE:
-            if any(f in links and all(length < other + BOX_TOL and other < STUB * length
-                                      for g, other in ends.items() if g != f)
+        width = 0.0 if c in chamfer_faces and aag.kinds[c] == geom.PLANE else _blunt_bevel(aag, c)
+        if width is not None:
+            if any(f in links and width < BLUNT * length and all(
+                    length < other + BOX_TOL and other < STUB * length for g, other in ends.items() if g != f)
                    for f, length in ends.items()):
                 out.add(c)
         elif (aag.kinds[c] == geom.CYLINDER and not geom.is_internal(aag.face(c))

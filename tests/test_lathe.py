@@ -252,6 +252,21 @@ def test_slot_floor_rounded_into_its_walls_is_not_turned():
     assert len(f["turnFaces"]) == 3  # the far end, and what is left of the near one
 
 
+def test_end_of_a_hexagon_is_a_flat():
+    # A hexagon head on a round shaft, bored through: its end face meets the
+    # bore only at the rim and is milled flat; the shaft's end is turned.
+    head = BRepBuilderAPI_MakePolygon()
+    for k in range(6):
+        head.Add(gp_Pnt(0, 11 * math.cos(k * math.pi / 3), 11 * math.sin(k * math.pi / 3)))
+    head.Close()
+    head = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(head.Wire()).Face(), gp_Vec(8, 0, 0)).Shape()
+    f = body(BRepAlgoAPI_Cut(BRepAlgoAPI_Fuse(head, cyl(8, 9, 20)).Shape(), cyl(-1, 3, 30)).Shape())["features"]
+    (bore,) = f["bores"]
+    assert bore["boreFaces"] == [] and len(f["turnFaces"]) == 1 + 1  # the shaft's end, the head's back
+    (end,) = [x for x in f["freeFlat"] if x["normalAxis"] == [-1, 0, 0]]
+    assert end["area"] == pytest.approx(11 * 11 * 1.5 * math.sqrt(3) - 9 * math.pi)
+
+
 def test_plate_with_holes_is_milling():
     plate = BRepPrimAPI_MakeBox(60, 40, 10).Shape()
     hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(30, 20, -1), gp_Dir(0, 0, 1)), 5, 12).Shape()

@@ -142,6 +142,14 @@ def is_edge_round(aag, fid):
             and sum(l.kind == SMOOTH for l in aag.neighbors(fid).values()) >= 2)
 
 
+def _is_round_end(aag, fid):
+    """Whether an outer cylinder rounds off the end of a bar: half a turn or
+    more between two planes it runs smoothly into."""
+    face = aag.face(fid)
+    return (not geom.is_internal(face) and geom.u_span(face) >= math.pi - HALF_TURN_TOL
+            and sum(l.kind == SMOOTH and aag.kinds[nb] == geom.PLANE for nb, l in aag.neighbors(fid).items()) == 2)
+
+
 def recognize_fillets(aag, exclude):
     blends = {}
     for fid in aag.ids():
@@ -155,7 +163,7 @@ def recognize_fillets(aag, exclude):
         if aag.kinds[fid] == geom.SPHERE and all(aag.kinds[nb] == geom.SPHERE for nb in smooth):
             continue  # a ball standing on a face, not a blend
         if aag.kinds[fid] == geom.CYLINDER:
-            if not is_edge_round(aag, fid):
+            if not is_edge_round(aag, fid) and not _is_round_end(aag, fid):
                 continue
             # A concave corner whose ends only meet cap faces convexly runs the
             # full height of a pocket wall: a milled wall corner, not a fillet.

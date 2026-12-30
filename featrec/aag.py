@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass, field
 
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d
+from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopTools import TopTools_IndexedMapOfShape
@@ -46,6 +47,14 @@ class AAG:
 
     def neighbors(self, fid):
         return self.links[fid]
+
+    def outline(self, fid):
+        """The edge ids of the face's outer boundary (not of the holes in it)."""
+        out, exp = set(), TopExp_Explorer(BRepTools.OuterWire_s(self.face(fid)), TopAbs_EDGE)
+        while exp.More():
+            out.add(self.edge_map.FindIndex(exp.Current()))
+            exp.Next()
+        return out
 
     def sweep(self, fid):
         """geom.sweep of a freeform face, worked out once."""

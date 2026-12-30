@@ -200,7 +200,8 @@ floor has walls on both sides (a channel, not an open step). Pocket axes
 are always principal (the image has no tilted one in 232): a tilted floor is
 end milled instead, and so is any face left in no configuration. A floor in
 a through cut counts when the cut's walls stand on it. A profile cut takes
-in the chamfer strips and outer rounds along its rim; pockets that run into
+in the chamfer strips, 45-degree flats too short for chamfers (348, 769) and
+outer rounds along its rim; pockets that run into
 each other smoothly are one; nearly flat edges (under 3 degrees) grow a
 pocket as smooth ones do. A shoulder side may be several coplanar planes,
 sized along its inner edge; a step faced by turning (its floor square to the
@@ -231,7 +232,13 @@ a relief slot. A cut open at one end only is machined from that end. On the
 now match the image (45-degree steps are no shoulders).
 
 Lathe bores: outward-facing turned faces that meet nothing but bore walls
-(a dovetail groove inside a bore) count with the bore (513).
+(a dovetail groove inside a bore) count with the bore (513). An end face
+with a milled outline (a hexagon's) that meets a bore only at its rim is a
+free flat, not a bore face (366, 683, 1350).
+
+Tapered holes: cones going all the way round are a hole even with no
+cylinder (997, 1309), and cones that touch are one countersink, given by the
+widest (2,457 of the image's 2,462 holes with their cones grouped this way).
 
 Flares: a drafted wall turning out at least 5 degrees where a cut opens
 (rails at 10 and 80 degrees, a concave edge to the cut) is an unsized
@@ -249,7 +256,8 @@ through the image). Outer rounds are never pocket faces when they lie across
 every axis the pocket is cut along (a groove floor rounding off into the
 part's end, 127: 36 of 36 such rounds are fillets in the image), nor when
 they are corner blends (tori: 49 of 52 are fillets in the image); without
-them, pockets they joined fall apart.
+them, pockets they joined fall apart. A bar's round end (half a turn or more
+between two planes) is a fillet as well as side milling (all 13 in the image).
 
 `unrecognized` decides whether the app prices a part or sends it for review
 (any face listed means review). A pocket with a freeform face still counts,

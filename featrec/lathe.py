@@ -7,7 +7,7 @@ from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_
 from OCP.gp import gp_Vec
 
 from . import envelope, geom, turning
-from .aag import CONCAVE, SMOOTH
+from .aag import CONCAVE, CONVEX, SMOOTH
 
 ANG_TOL = math.radians(0.5)
 # A body is turned when its outer turned faces reach at least this share of
@@ -189,8 +189,20 @@ def _enclosed_runs(aag, cats, internal):
             if all(nb in internal for g in run for nb in aag.neighbors(g) if nb not in run) for f in run}
 
 
+def _milled_outline(aag, fid, cats, internal):
+    """Whether a plane square to the axis meets turned faces only at the rims
+    of bores, and faces that are not turned round its outside: the end of a
+    hexagon or of a block, a flat rather than a turned face."""
+    links = aag.neighbors(fid)
+    if any(n in cats and (n not in internal or l.kind != CONVEX) for n, l in links.items()):
+        return False
+    outline = aag.outline(fid)
+    return not any(outline & set(l.edges) for n, l in links.items() if n in cats)
+
+
 def _split_planes(aag, cats, internal):
-    """Perpendicular planes are turn faces or bore faces, or neither (milled steps)."""
+    """Perpendicular planes are turn faces or bore faces, or neither (milled
+    steps, and end faces with a milled outline)."""
     revolved = {f for f, c in cats.items() if c != "face"}
     turn, bore = set(), set()
     for f, c in cats.items():
@@ -201,6 +213,8 @@ def _split_planes(aag, cats, internal):
             continue
         if any(l.kind == SMOOTH and n not in cats and geom.is_internal(aag.face(n)) for n, l in links.items()):
             continue  # the floor of a milled feature, rounded into its wall
+        if _milled_outline(aag, f, cats, internal):
+            continue
         if (any(l.kind == CONCAVE and n in internal for n, l in links.items())
                 or all(n in internal for n in links if n in revolved)):
             bore.add(f)

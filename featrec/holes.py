@@ -1,5 +1,7 @@
 """Hole recognition: coaxial internal cylinders/cones, split into bores,
-counterbores and countersinks, ordered from the hole entrance."""
+counterbores and countersinks, ordered from the hole entrance. An outer cone
+going all the way round that touches them (a floor sloping the other way, the
+rim of a thin washer) belongs to the hole."""
 import math
 
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
@@ -11,7 +13,7 @@ from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Vec
 
 from . import geom
-from .aag import CONCAVE, CONVEX
+from .aag import CONCAVE, CONVEX, SMOOTH
 
 FULL_TURN_TOL = math.radians(2.0)
 RADIUS_TOL = 1e-3
@@ -72,7 +74,9 @@ def _candidates(aag, exclude):
     for fid in aag.ids():
         if fid not in exclude and aag.kinds[fid] in (geom.CYLINDER, geom.CONE):
             face = aag.face(fid)
-            if geom.is_internal(face) and not _breaks_into_next(aag, fid):
+            internal = geom.is_internal(face)
+            if internal and not _breaks_into_next(aag, fid) or not internal and (
+                    aag.kinds[fid] == geom.CONE and geom.u_span(face) >= 2 * math.pi - FULL_TURN_TOL):
                 out[fid] = geom.axis_of(face)
     return out
 
@@ -104,13 +108,15 @@ def _across(aag, fid, cands):
 
 def _group(aag, cands):
     """Connected components of coaxial candidate faces. Steps connect through
-    planar rings bounded only by candidates (counterbore floors: met
+    planar rings bounded only by hole walls (counterbore floors: met
     concavely from the wider side and convexly from the narrower one)."""
+    walls = {f for f in cands if geom.is_internal(aag.face(f))}
+
     def reachable(f):
         for nb, link in aag.neighbors(f).items():
             if nb in cands:
                 yield nb
-            elif aag.kinds[nb] == geom.PLANE and all(x in cands for x in aag.neighbors(nb)):
+            elif f in walls and aag.kinds[nb] == geom.PLANE and aag.neighbors(nb).keys() <= walls:
                 yield from (x for x, l in aag.neighbors(nb).items()
                             if x != f and CONVEX in (link.kind, l.kind))
 
@@ -132,13 +138,23 @@ def _group(aag, cands):
 
 
 def _closes_full_turn(aag, comp, cands):
-    """A hole wall must go all the way round its axis (excludes slots and fillets)."""
-    by_radius = {}
+    """A hole wall, cylinder or cone, must go all the way round its axis
+    (excludes slots and fillets). A cone blending into other faces is the
+    drafted wall of a pocket."""
+    spans = {}
     for f in comp:
+        face = aag.face(f)
+        if not geom.is_internal(face):
+            continue
         if aag.kinds[f] == geom.CYLINDER:
             key = round(cands[f][2] / RADIUS_TOL)
-            by_radius[key] = by_radius.get(key, 0) + geom.u_span(aag.face(f))
-    return any(span >= 2 * math.pi - FULL_TURN_TOL for span in by_radius.values())
+        elif any(l.kind == SMOOTH and nb not in comp for nb, l in aag.neighbors(f).items()):
+            continue
+        else:  # (the pieces of one cone share its tip)
+            tip = BRepAdaptor_Surface(face).Cone().Apex()
+            key = tuple(round(c / RADIUS_TOL) for c in tip.Coord())
+        spans[key] = spans.get(key, 0) + geom.u_span(face)
+    return any(span >= 2 * math.pi - FULL_TURN_TOL for span in spans.values())
 
 
 def _join_across(aag, groups, cands):
@@ -150,6 +166,15 @@ def _join_across(aag, groups, cands):
         parts = [g for g in out if near & set(g)]
         out = [g for g in out if g not in parts] + [sum(parts, group)]
     return out
+
+
+def _touching(aag, faces):
+    """The faces in groups that touch each other."""
+    groups = []
+    for f in faces:
+        near = [g for g in groups if g & aag.neighbors(f).keys()]
+        groups = [g for g in groups if g not in near] + [{f}.union(*near)]
+    return groups
 
 
 def _radius(p, loc, dv):
@@ -195,7 +220,9 @@ def recognize(aag, exclude=frozenset()):
     the narrowest cylinders are bores; a wider cylinder is a counterbore,
     together with the step below it (the floor or cone leading to a smaller
     diameter); a cone narrowing at the far end, or the floor there, is the
-    bottom (not counted in the depth); every other cone is a countersink.
+    bottom (not counted in the depth); the other cones are countersinks,
+    those that touch one together, measured at the widest. A hole of cones
+    only has no bore and no bottom, and is not fully recognized.
     A counterbore whose floor opens onto something that is not round (no
     bore below it) leaves the hole not fully recognized."""
     cands = _candidates(aag, exclude)
@@ -248,10 +275,11 @@ def recognize(aag, exclude=frozenset()):
         # The bottom: a cone narrowing at the far end, or floors there that
         # close the hole.
         bottom = None
+        cylinders = [f for f in comp if aag.kinds[f] == geom.CYLINDER]
         deepest = [f for f in faces if span[f][1] > bottom_at - 1e-3]
         cones = [f for f in deepest if aag.kinds[f] == geom.CONE]
         planes = sorted(f for f in deepest if f in floors and span[f][1] - span[f][0] < 1e-3)
-        if cones and len(cones) == 1 and _narrows(aag, cones[0], loc, dv, sign):
+        if len(cones) == 1 and cylinders and _narrows(aag, cones[0], loc, dv, sign):
             (f,) = cones
             semi = BRepAdaptor_Surface(aag.face(f)).Cone().SemiAngle()
             bottom = {"faceIds": [f], "axis": out,
@@ -263,7 +291,7 @@ def recognize(aag, exclude=frozenset()):
         # Cylinders of the same diameter that meet along the axis, or across a
         # bore crossing them, form one segment.
         segments = []
-        for f in sorted((f for f in comp if aag.kinds[f] == geom.CYLINDER), key=lambda f: span[f]):
+        for f in sorted(cylinders, key=lambda f: span[f]):
             d = diameters[f][0]
             seg = next((s for s in segments if abs(s["diameter"] - d) < 2 * RADIUS_TOL
                         and (span[f][0] <= s["far"] + 1e-3 and span[f][1] >= s["near"] - 1e-3
@@ -294,11 +322,12 @@ def recognize(aag, exclude=frozenset()):
                                      "diameter": item["diameter"], "depth": item["depth"]})
         counterbores.sort(key=lambda c: c["faceIds"])
         countersinks = []
-        for f in sorted((f for f in comp if aag.kinds[f] == geom.CONE and f not in bottom_faces),
-                        key=lambda f: span[f]):
-            d_min, d_max = diameters[f]
+        sinks = sorted((f for f in comp if aag.kinds[f] == geom.CONE and f not in bottom_faces),
+                       key=lambda f: span[f])
+        for group in _touching(aag, sinks):
+            f = max(sorted(group), key=lambda f: diameters[f][1])
             semi = BRepAdaptor_Surface(aag.face(f)).Cone().SemiAngle()
-            countersinks.append({"faceIds": [f], "axis": _axis(aag.face(f)), "diameter": d_max,
+            countersinks.append({"faceIds": sorted(group), "axis": _axis(aag.face(f)), "diameter": diameters[f][1],
                                  "depth": span[f][1] - span[f][0], "angle": math.degrees(2 * abs(semi))})
         depth = max(span[f][1] for f in faces - bottom_faces) - min(span[f][0] for f in faces)
 

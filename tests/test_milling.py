@@ -228,6 +228,30 @@ def test_chamfer_joins_an_open_cut_beside_its_shorter_wall():
     assert flat["faceId"] not in pocket["faceIds"]
 
 
+@pytest.mark.parametrize("size, in_pocket", [(5, True), (8, False)])
+def test_blunt_bevel_beside_an_open_cut(size, in_pocket):
+    # A round-ended slot through a 4 mm plate, its walls 10 mm long and its
+    # mouth bevelled by flats too wide for chamfers: cut with it, unless they
+    # dwarf what is left of its walls.
+    plate = BRepAlgoAPI_Cut(box(0, 0, 0, 60, 60, 4), stadium(50, 70, 30, 5, -1, 5)).Shape()
+    f = features(chamfer(plate, size, lambda p: p.X() > 59.99 and 24.99 < p.Y() < 35.01))
+    assert f["chamferChains"] == []
+    (pocket,) = f["prismaticMilling"]
+    assert len(pocket["faceIds"]) == (5 if in_pocket else 3)
+    assert len(f["freeFlat"]) == (7 if in_pocket else 9)
+
+
+def test_round_end_is_a_fillet_and_side_milling():
+    bar = BRepAlgoAPI_Fuse(box(0, -5, 0, 40, 10, 6), BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(40, 0, 0), gp_Dir(0, 0, 1), gp_Dir(0, -1, 0)), 5, 6, math.pi).Shape()).Shape()
+    unify = ShapeUpgrade_UnifySameDomain(bar)
+    unify.Build()
+    f = features(unify.Shape())
+    (end,), (fillet,) = f["sideMilling"], f["filletChains"]
+    assert fillet["faceIds"] == [end["faceId"]] and fillet["convex"]
+    assert fillet["contourLength"] == pytest.approx(5 * math.pi)
+
+
 def test_chamfers_round_an_inside_corner_are_no_free_flats():
     # An L-shaped plate with its inside corner rounded and chamfered.
     plate = BRepAlgoAPI_Cut(box(0, 0, 0, 40, 40, 10), box(20, 20, -1, 21, 21, 12)).Shape()

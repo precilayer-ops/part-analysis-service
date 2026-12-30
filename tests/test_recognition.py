@@ -131,6 +131,34 @@ def test_countersunk_hole():
     assert hole["bores"][0]["diameter"] == pytest.approx(6)
 
 
+def test_tapered_hole():
+    # Cones only: a hole, with no bore and no bottom.
+    taper = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(30, 20, 20), DOWN), 6, 4, 20).Shape()
+    (hole,) = body(cut(box(), taper))["features"]["holes"]
+    assert hole["bores"] == [] and hole["bottom"] is None and not hole["fullyRecognized"]
+    (sink,) = hole["countersinks"]
+    assert sink["diameter"] == pytest.approx(12, abs=1e-3) and sink["depth"] == pytest.approx(20, abs=1e-3)
+
+
+def test_touching_cones_are_one_countersink():
+    # Two tapers meeting at a waist, the upper one wider at its mouth.
+    top = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(30, 20, 20), DOWN), 9, 4, 5).Shape()
+    low = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(30, 20, 15), DOWN), 4, 6, 15).Shape()
+    (hole,) = body(cut(cut(box(), top), low))["features"]["holes"]
+    (sink,) = hole["countersinks"]
+    assert sink["faceIds"] == hole["faceIds"] and len(sink["faceIds"]) == 2
+    assert sink["diameter"] == pytest.approx(18, abs=1e-3) and sink["angle"] == pytest.approx(90, abs=0.1)
+
+
+def test_tapered_nose_round_a_hole_is_not_part_of_it():
+    # A boss tapering towards its bored end: the ring between is no floor.
+    nose = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(30, 20, 20), gp_Dir(0, 0, 1)), 8, 6, 15).Shape()
+    shape = cut(BRepAlgoAPI_Fuse(box(), nose).Shape(), drill(30, 20, 35, 3, 40))
+    (hole,) = body(shape)["features"]["holes"]
+    assert len(hole["faceIds"]) == 1 and hole["bottom"] is None
+    assert hole["totalDepth"] == pytest.approx(35, abs=1e-3)
+
+
 def test_two_separate_holes():
     shape = cut(cut(box(), drill(15, 20, 20, 3, 25)), drill(45, 20, 20, 4, 25))
     holes = body(shape)["features"]["holes"]
