@@ -3,7 +3,7 @@ convex / concave / smooth. Face ids are 1-based, in TopExp::MapShapes order."""
 import math
 from dataclasses import dataclass, field
 
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
 from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp, TopExp_Explorer
@@ -62,28 +62,22 @@ class AAG:
             self._sweeps[fid] = geom.sweep(self.face(fid))
         return self._sweeps[fid]
 
-    def _oriented_edge(self, face, edge):
-        exp = TopExp_Explorer(face, TopAbs_EDGE)
-        while exp.More():
-            if exp.Current().IsSame(edge):
-                return TopoDS.Edge_s(exp.Current())
-            exp.Next()
-        return edge
-
     @staticmethod
-    def _normal_on_edge(face, edge, t):
+    def _normal_on_edge(face, surf, edge, t):
         """Face normal at edge parameter t, read through the edge's curve on
         that face (much faster than projecting onto freeform surfaces)."""
         uv = BRepAdaptor_Curve2d(edge, face).Value(t)
-        return geom.face_normal_at(face, uv.X(), uv.Y())
+        return geom.surface_normal_at(surf, face, uv.X(), uv.Y())
 
-    def _classify(self, f1, f2, edge):
-        oe = self._oriented_edge(f1, edge)
+    def _classify(self, side1, side2):
+        """(kind, angle) of the edge two faces share; a side is a face, its
+        surface and the edge as oriented in it."""
+        oe = side1[2]
         p, t = geom.edge_mid(oe)
         curve = BRepAdaptor_Curve(oe)
         mid = (curve.FirstParameter() + curve.LastParameter()) / 2
-        n1 = self._normal_on_edge(f1, oe, mid)
-        n2 = self._normal_on_edge(f2, self._oriented_edge(f2, edge), mid)
+        n1 = self._normal_on_edge(*side1, mid)
+        n2 = self._normal_on_edge(*side2, mid)
         if n1 is None or n2 is None or t.Magnitude() < 1e-12:
             return SMOOTH, 0.0
         angle = n1.Angle(n2)
@@ -96,19 +90,20 @@ class AAG:
         return (CONVEX if n2.Dot(inward1) < 0 else CONCAVE), angle
 
     def _build(self):
-        edge_faces = {}
+        edge_sides = {}  # {edge id: {face id: (face, its surface, the edge as oriented in it)}}
         for fid in self.ids():
-            exp = TopExp_Explorer(self.face(fid), TopAbs_EDGE)
+            face = self.face(fid)
+            surf = BRepAdaptor_Surface(face, False)
+            exp = TopExp_Explorer(face, TopAbs_EDGE)
             while exp.More():
-                faces = edge_faces.setdefault(self.edge_map.FindIndex(exp.Current()), [])
-                if fid not in faces:
-                    faces.append(fid)
+                sides = edge_sides.setdefault(self.edge_map.FindIndex(exp.Current()), {})
+                sides.setdefault(fid, (face, surf, TopoDS.Edge_s(exp.Current())))
                 exp.Next()
-        for eid, faces in edge_faces.items():
-            if len(faces) != 2:
+        for eid, sides in edge_sides.items():
+            if len(sides) != 2:
                 continue  # seam or free/non-manifold edge
-            a, b = faces
-            kind, angle = self._classify(self.face(a), self.face(b), self.edge(eid))
+            a, b = sides
+            kind, angle = self._classify(sides[a], sides[b])
             for x, y in ((a, b), (b, a)):
                 link = self.links[x].setdefault(y, Link(kind, angle))
                 link.edges.append(eid)

@@ -7,11 +7,14 @@ import pytest
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+from OCP.TopTools import TopTools_ListOfShape
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 from PIL import Image
 
+from featrec import export, summary
 from featrec.__main__ import main
 from featrec.export import CELL_COLORS, COLORS, GRAY
+from featrec.loader import extract_solids
 
 
 def read_glb(path):
@@ -55,6 +58,45 @@ def test_command_line_writes_all_files(tmp_path):
     assert image[0, 0] == 255 and image[300, 300] < 255  # white background, part centred
 
 
+def _perforated_angle():
+    """An angle 100 long with two legs, 40 wide and 2 thick, each with a
+    5 x 12 grid of holes."""
+    angle = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(100, 40, 2).Shape(), BRepPrimAPI_MakeBox(100, 2, 40).Shape()).Shape()
+    drills = TopTools_ListOfShape()
+    for i in range(12):
+        for j in range(5):
+            x, at = 6 + 8 * i, 6 + 7 * j
+            for origin, along in ((gp_Pnt(x, at, -1), gp_Dir(0, 0, 1)), (gp_Pnt(x, -1, at), gp_Dir(0, 1, 0))):
+                drills.Append(BRepPrimAPI_MakeCylinder(gp_Ax2(origin, along), 1.5, 4).Shape())
+    faces, cut = TopTools_ListOfShape(), BRepAlgoAPI_Cut()
+    faces.Append(angle)
+    cut.SetArguments(faces)
+    cut.SetTools(drills)
+    cut.Build()
+    return extract_solids(cut.Shape())[0]
+
+
+def test_plane_with_many_openings_is_meshed_in_tiles(monkeypatch):
+    solid = _perforated_angle()
+    whole, box = export.face_meshes(solid), summary.bounding_box(solid)
+    lines = export.edge_lines(solid)
+    monkeypatch.setattr(export, "CROWDED", 50)
+    monkeypatch.setattr(export, "TILE_OPENINGS", 10)
+    assert len(export.split_crowded(solid)[0]) == 4  # both sides of both legs
+    tiled = export.face_meshes(solid)
+    assert sum(len(p) for p, _, _ in tiled) > sum(len(p) for p, _, _ in whole)  # (the nodes along the cuts)
+    assert len(tiled) == len(whole)
+    for (p, n, t), (q, m, u) in zip(tiled, whole):
+        def area(points, tris):  # (with its direction: the way the face looks)
+            a, b, c = (points[tris[:, k]] for k in range(3))
+            return (np.cross(b - a, c - a) / 2).sum(axis=0)
+        assert area(p, t) == pytest.approx(area(q, u), abs=0.2)
+        assert n.mean(axis=0) == pytest.approx(m.mean(axis=0), abs=1e-6)
+        assert p.min(axis=0) == pytest.approx(q.min(axis=0)) and p.max(axis=0) == pytest.approx(q.max(axis=0))
+    assert summary.bounding_box(solid) == pytest.approx(box)
+    assert export.edge_lines(solid).keys() == lines.keys()  # the edges between two such planes too
+
+
 def test_turning_glb(tmp_path):
     shaft = BRepAlgoAPI_Fuse(
         BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 10, 30).Shape(),
@@ -88,14 +130,12 @@ def _stray_node(shape):
 
 
 def test_stray_mesh_node_is_meshed_again():
-    from featrec import export
     face = _stray_node(BRepPrimAPI_MakeBox(10, 20, 30).Shape())
     assert not export.mesh_inside(face, 0.1)
     assert export.mesh_inside(export.mesh_alone(face, 0.1, 0.5), 0.1)
 
 
 def test_bounding_box_uses_no_mesh_on_the_solid():
-    from featrec import summary
     solid = BRepPrimAPI_MakeBox(10, 20, 30).Shape()
     _stray_node(solid)
     box = summary.bounding_box(solid)

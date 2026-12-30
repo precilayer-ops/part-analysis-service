@@ -80,6 +80,10 @@ their answers, records and files (see its `compose.yml`).
 - `GET /hello` as the old app; `GET /health` → 200 when MongoDB answers.
 - Jobs live in MongoDB (`file_processing_jobs`, kept 90 days); Redis is not
   used. A job interrupted by a restart is run again once, then failed.
+- A file over the time or memory limit fails its job (status `failed`), and
+  the web page says "Failed to analyze file". The old app completed every job,
+  and for one that completes with an error the page shows nothing. Files that
+  cannot be read still complete with the old app's error.
 
 | Setting | Default | |
 |---|---|---|
@@ -103,6 +107,12 @@ part also takes about 5 minutes (24,524 faces), above the default
 `JOB_TIMEOUT`: raise it where such files are expected. On a host, each
 container also has hard memory, CPU and process limits, so a file can fail
 but the host stays up ([docs/DEPLOY.md](docs/DEPLOY.md), "Keeping the host up").
+
+Openings cost more than faces: a cooling plate with 1,374 holes (3,779 faces,
+9 MB) took 21 minutes and 1.4 GB until its hole axes were compared at once,
+its edges were looked up instead of searched for, and planes with more than
+300 openings were meshed in tiles (no reference part has more than 136, so
+none is meshed differently). It now takes 2 to 3 minutes and under 500 MB on one CPU.
 
 Measured on 40 random parts (median 34 KB), 2 CPUs: 0.34 s median of
 processing per file (p90 1.1 s); the licensed image logs 8.3 s median plus
@@ -262,7 +272,9 @@ between two planes) is a fillet as well as side milling (all 13 in the image).
 `unrecognized` decides whether the app prices a part or sends it for review
 (any face listed means review). A pocket with a freeform face still counts,
 but its faces are listed too: such pockets are beyond 2.5-axis recognition,
-and the image gives up on them (1235). Of the 419 reference parts, 373 get
+and the image gives up on them (1235). So is a side-milled wall no tool can
+come along from any direction, such as a channel buried in the part: the image
+lists all 31 such walls seen (1377, 1380 and a cooling plate). Of the 419 reference parts, 373 get
 the same review decision as from the image's output; on 19 the image lists
 faces we recognize (mostly single planes in plain pockets, and 474's 120-face
 pocket) and on 27 we list faces it recognizes.

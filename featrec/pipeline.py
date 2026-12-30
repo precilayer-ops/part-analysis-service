@@ -53,6 +53,9 @@ def inspect_body(solid):
     # SDK gives up on a pocket).
     uncertain = {f for p in milling_features["prismaticMilling"]
                  if milling.beyond_axes(aag, p) for f in p["faceIds"]}
+    # So is a wall no side milling tool can come along from any direction (a
+    # channel buried in the part): the SDK lists every such face it meets.
+    uncertain |= {w["faceId"] for w in milling_features["sideMilling"] if not w["accessibleSideMillingAxes"]}
     milled_faces = []
     if body_type == "CNC_MILLING":
         milling_features["shafts"] = milling.recognize_shafts(aag)
@@ -72,7 +75,7 @@ def inspect_body(solid):
     }
     if lathe_features:
         features["concentricPockets"] = []  # (empty on every reference lathe body)
-    # Unrecognized: the uncertain pocket faces, and faces in no feature (the
+    # Unrecognized: the uncertain faces, and faces in no feature (the
     # milled-face list and the turned profile's segments are no features)
     # that are not turned either.
     listed = _listed_faces({k: v for k, v in features.items() if k not in ("milledFaces3Axes", "nvFeatures")})

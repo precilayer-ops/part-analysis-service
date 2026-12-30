@@ -1,5 +1,6 @@
 """The body "summary" block: counts, bounding box, lengths, areas, volume."""
 from OCP.Bnd import Bnd_Box
+from OCP.BRep import BRep_Tool
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.BRepGProp import BRepGProp
@@ -26,8 +27,11 @@ def bounding_box(solid):
     the reference better than the exact box (which sits slightly outside the
     facets on curved parts) and is about 10x faster on large freeform parts.
     The mesh is made on a copy, so no mesh already on the solid is used, and
-    a face meshed with stray nodes is meshed again on its own."""
-    copy = BRepBuilderAPI_Copy(solid, True, False).Shape()
+    a face meshed with stray nodes is meshed again on its own. Of a plane
+    with very many openings only the corners count: its curved edges are on
+    the faces it meets."""
+    crowded, rest = export.split_crowded(solid)
+    copy = BRepBuilderAPI_Copy(rest, True, False).Shape()
     BRepMesh_IncrementalMesh(copy, BBOX_MESH_DEFLECTION, False, 0.5, True)
     box = Bnd_Box()
     faces = _count(copy, TopAbs_FACE)
@@ -36,6 +40,10 @@ def bounding_box(solid):
         if not export.mesh_inside(face, BBOX_MESH_DEFLECTION):
             face = export.mesh_alone(face, BBOX_MESH_DEFLECTION, 0.5)
         BRepBndLib.Add_s(face, box, True)
+    for plane in crowded:
+        corners = _count(plane, TopAbs_VERTEX)
+        for i in range(1, corners.Extent() + 1):
+            box.Add(BRep_Tool.Pnt_s(TopoDS.Vertex_s(corners.FindKey(i))))
     box.SetGap(0.0)
     return box.Get()
 

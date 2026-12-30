@@ -3,25 +3,37 @@
 face), <name>_<part>_<body>_colored.glb (faces colored by feature) and
 <name>_<part>_<body>_dfm.glb (the DFM thickness and clearance issues)."""
 import json
+import math
 import struct
 
 import numpy as np
 from OCP.Bnd import Bnd_Box
-from OCP.BRep import BRep_Tool
+from OCP.BRep import BRep_Builder, BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
 from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace
 from OCP.BRepLib import BRepLib_ToolTriangulatedShape
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
+from OCP.GeomAbs import GeomAbs_Plane
+from OCP.gp import gp_Dir, gp_Pln, gp_Pnt, gp_Vec
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX, TopAbs_WIRE
 from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
-from OCP.TopTools import TopTools_IndexedMapOfShape
-from OCP.TopoDS import TopoDS
+from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
+from OCP.TopoDS import TopoDS, TopoDS_Compound
 from PIL import Image
+
+from . import geom
 
 MESH_DEFLECTION = 0.1  # mm
 MESH_ANGLE = 0.5  # rad
+# The mesher needs about 1 GB for a plane with 1,400 openings (a cooling
+# plate): a plane with more than CROWDED openings (reference parts: to 136) is
+# cut into tiles of about TILE_OPENINGS each, meshed one by one.
+CROWDED = 300
+TILE_OPENINGS = 100
 GENERATOR = "8xParts Feature Recognition"
 
 # Face colors of the colored GLB (sRGB 0-255), by feature, as the SDK uses them.
@@ -106,41 +118,97 @@ def mesh_alone(face, deflection, angle):
     return alone
 
 
+def _mapped(shape, kind):
+    """The shape's distinct subshapes of a kind, in id order."""
+    found = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, kind, found)
+    return [found.FindKey(i) for i in range(1, found.Extent() + 1)]
+
+
+def split_crowded(solid):
+    """(the solid's planes with more than CROWDED openings, what is left of
+    it to mesh: the solid itself when there are none)."""
+    crowded, rest = [], TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(rest)
+    for shape in _mapped(solid, TopAbs_FACE):
+        face = TopoDS.Face_s(shape)
+        if (BRepAdaptor_Surface(face, False).GetType() == GeomAbs_Plane
+                and len(_mapped(face, TopAbs_WIRE)) - 1 > CROWDED):
+            crowded.append(face)
+        else:
+            builder.Add(rest, face)
+    return crowded, rest if crowded else solid
+
+
+def _tiles(face):
+    """The plane cut into a grid of tiles (as it is where the cut fails)."""
+    n = math.ceil(math.sqrt(len(_mapped(face, TopAbs_WIRE)) / TILE_OPENINGS))
+    pos = BRepAdaptor_Surface(face).Plane().Position()
+    origin = gp_Vec(pos.Location().XYZ())
+    x, y = gp_Vec(pos.XDirection()), gp_Vec(pos.YDirection())
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+    size = u1 - u0 + v1 - v0
+    faces, cuts = TopTools_ListOfShape(), TopTools_ListOfShape()
+    faces.Append(face)
+    for start, end, along, middle in ((u0, u1, x, y * ((v0 + v1) / 2)), (v0, v1, y, x * ((u0 + u1) / 2))):
+        for i in range(1, n):
+            at = origin + middle + along * (start + (end - start) * i / n)
+            plane = gp_Pln(gp_Pnt(at.XYZ()), gp_Dir(along))
+            cuts.Append(BRepBuilderAPI_MakeFace(plane, -size, size, -size, size).Face())
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(faces)
+    splitter.SetTools(cuts)
+    splitter.Build()
+    return splitter.Shape() if splitter.IsDone() else face
+
+
+def _face_mesh(face):
+    """The mesh already on a face: see face_meshes."""
+    loc = TopLoc_Location()
+    tri = BRep_Tool.Triangulation_s(face, loc)
+    if tri is not None and not mesh_inside(face, MESH_DEFLECTION):
+        face = mesh_alone(face, MESH_DEFLECTION, MESH_ANGLE)
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(face, loc)
+    if tri is None:
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.uint32)
+    BRepLib_ToolTriangulatedShape.ComputeNormals_s(face, tri)
+    trsf = loc.Transformation()
+    pts, nrm = [], []
+    for k in range(1, tri.NbNodes() + 1):
+        pts.append(tri.Node(k).Transformed(trsf).Coord())
+        nrm.append(tri.Normal(k).Transformed(trsf).Coord())
+    tris = np.array([tri.Triangle(k).Get() for k in range(1, tri.NbTriangles() + 1)],
+                    dtype=np.uint32) - 1
+    nrm = np.array(nrm)
+    if face.Orientation() == TopAbs_REVERSED:
+        tris = tris[:, ::-1]
+        nrm = -nrm
+    return np.array(pts), nrm, np.ascontiguousarray(tris)
+
+
+def _tiled_mesh(face):
+    """The mesh of a crowded plane, made tile by tile."""
+    tiles = _tiles(face)
+    BRepMesh_IncrementalMesh(tiles, MESH_DEFLECTION, False, MESH_ANGLE, True)
+    meshes = [_face_mesh(TopoDS.Face_s(t)) for t in _mapped(tiles, TopAbs_FACE)]
+    starts = np.cumsum([0] + [len(p) for p, _, _ in meshes])
+    return (np.concatenate([p for p, _, _ in meshes]), np.concatenate([n for _, n, _ in meshes]),
+            np.concatenate([t + int(k) for (_, _, t), k in zip(meshes, starts)]).astype(np.uint32))
+
+
 def face_meshes(solid):
     """Per face (in face-id order): positions, normals (both N x 3, OCCT
     axes) and triangles (M x 3 indices, counter-clockwise seen from outside).
     Replaces any finer mesh already on the solid. A face meshed with stray
-    nodes is meshed again on its own."""
+    nodes is meshed again on its own; a crowded plane is meshed in tiles, and
+    gets no mesh on the solid."""
     BRepTools.Clean_s(solid)
-    BRepMesh_IncrementalMesh(solid, MESH_DEFLECTION, False, MESH_ANGLE, True)
-    faces = TopTools_IndexedMapOfShape()
-    TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
-    out = []
-    for i in range(1, faces.Extent() + 1):
-        face = TopoDS.Face_s(faces.FindKey(i))
-        loc = TopLoc_Location()
-        tri = BRep_Tool.Triangulation_s(face, loc)
-        if tri is not None and not mesh_inside(face, MESH_DEFLECTION):
-            face = mesh_alone(face, MESH_DEFLECTION, MESH_ANGLE)
-            loc = TopLoc_Location()
-            tri = BRep_Tool.Triangulation_s(face, loc)
-        if tri is None:
-            out.append((np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.uint32)))
-            continue
-        BRepLib_ToolTriangulatedShape.ComputeNormals_s(face, tri)
-        trsf = loc.Transformation()
-        pts, nrm = [], []
-        for k in range(1, tri.NbNodes() + 1):
-            pts.append(tri.Node(k).Transformed(trsf).Coord())
-            nrm.append(tri.Normal(k).Transformed(trsf).Coord())
-        tris = np.array([tri.Triangle(k).Get() for k in range(1, tri.NbTriangles() + 1)],
-                        dtype=np.uint32) - 1
-        nrm = np.array(nrm)
-        if face.Orientation() == TopAbs_REVERSED:
-            tris = tris[:, ::-1]
-            nrm = -nrm
-        out.append((np.array(pts), nrm, np.ascontiguousarray(tris)))
-    return out
+    crowded, rest = split_crowded(solid)
+    BRepMesh_IncrementalMesh(rest, MESH_DEFLECTION, False, MESH_ANGLE, True)
+    return [_tiled_mesh(f) if any(f.IsSame(c) for c in crowded) else _face_mesh(f)
+            for f in map(TopoDS.Face_s, _mapped(solid, TopAbs_FACE))]
 
 
 def _pad4(b, fill=b"\0"):
@@ -354,6 +422,10 @@ def edge_lines(solid):
             nodes = poly.Nodes()
             lines[eid] = np.array([tri.Node(nodes.Value(k)).Transformed(trsf).Coord()
                                    for k in range(nodes.Lower(), nodes.Upper() + 1)])
+    for plane in split_crowded(solid)[0]:
+        for edge in _mapped(plane, TopAbs_EDGE):
+            if edges.FindIndex(edge) not in lines:  # (straight, between two crowded planes)
+                lines[edges.FindIndex(edge)] = np.array([p.Coord() for p in geom.edge_points(TopoDS.Edge_s(edge))])
     return lines
 
 

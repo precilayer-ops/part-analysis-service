@@ -1,6 +1,7 @@
 """CAD worker pool (with stand-in tasks) and host slots."""
 import dataclasses
 import os
+import signal
 import sys
 import threading
 import time
@@ -8,7 +9,7 @@ import time
 import pytest
 
 from service.settings import Settings
-from service.workers import HostSlots, Pool, ProcessingError
+from service.workers import HostSlots, LimitError, Pool, ProcessingError
 
 BASE = Settings(db_url="x", region="x", quotation_bucket="x", quaoar_bucket="x",
                 workers=2, job_timeout=10, idle_seconds=600)
@@ -25,6 +26,16 @@ def bad_task(src, out_dir, name):
 
 def crash_task(src, out_dir, name):
     os._exit(3)
+
+
+def killed_task(src, out_dir, name):
+    os.kill(os.getpid(), signal.SIGKILL)  # as the kernel does when memory runs out
+
+
+def big_task(src, out_dir, name):
+    block = bytearray(100 * 1024 * 1024)
+    time.sleep(30)
+    return block
 
 
 def slow_task(src, out_dir, name):
@@ -56,6 +67,17 @@ def test_recycles_after_n_files(tmp_path):
         pool.close()
 
 
+def _fails(tmp_path, task, error, message, **settings):
+    """The file fails with the error, and its worker is gone."""
+    pool = Pool(dataclasses.replace(BASE, **settings), task)
+    try:
+        with pytest.raises(error, match=message):
+            pool.run("x", str(tmp_path), "a")
+        assert pool.idle == []
+    finally:
+        pool.close()
+
+
 def test_errors_crashes_and_timeouts_fail_the_file_only(tmp_path):
     pool = Pool(dataclasses.replace(BASE, job_timeout=1.5), bad_task)
     try:
@@ -64,14 +86,14 @@ def test_errors_crashes_and_timeouts_fail_the_file_only(tmp_path):
         assert len(pool.idle) == 1  # an error in the file keeps the worker
     finally:
         pool.close()
-    for task, message in ((crash_task, "crashed"), (slow_task, "timed out")):
-        pool = Pool(dataclasses.replace(BASE, job_timeout=1.5), task)
-        try:
-            with pytest.raises(ProcessingError, match=message):
-                pool.run("x", str(tmp_path), "a")
-            assert pool.idle == []  # the worker was killed
-        finally:
-            pool.close()
+    _fails(tmp_path, crash_task, ProcessingError, "crashed")
+    _fails(tmp_path, slow_task, LimitError, "timed out after 1.5 s", job_timeout=1.5)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="memory is measured and limited on Linux")
+def test_memory_limits_fail_the_file_only(tmp_path):
+    _fails(tmp_path, big_task, LimitError, "used more than 80 MB", worker_memory_mb=80)
+    _fails(tmp_path, killed_task, LimitError, "ran out of memory")
 
 
 def test_idle_workers_beyond_the_minimum_exit(tmp_path):

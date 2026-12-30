@@ -2,6 +2,7 @@
 and the maximum turned state (the envelope a lathe must start from)."""
 import math
 
+import numpy as np
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Torus
 from OCP.gp import gp_Vec
@@ -65,17 +66,14 @@ def _plane_normal(face):
     return surf.Plane().Axis().Direction()
 
 
-def classify_faces(aag, loc, direction):
-    """Splits faces into turned (revolved about the axis, or planes
-    perpendicular to it) and the rest. Returns {fid: category}."""
-    cats = {}
-    for fid in aag.ids():
+def classify_faces(aag, loc, direction, normals, near):
+    """The turned faces, {fid: category}: revolved about the axis, or planes
+    perpendicular to it. normals: {plane's id: its normal}; near: the ids of
+    the other faces that may be revolved about the axis."""
+    cats = {fid: "face" for fid, n in normals.items() if n.IsParallel(direction, ANG_TOL)}
+    for fid in near:
         face = aag.face(fid)
         kind = aag.kinds[fid]
-        if kind == geom.PLANE:
-            if _plane_normal(face).IsParallel(direction, ANG_TOL):
-                cats[fid] = "face"
-            continue
         if kind == geom.SPHERE:
             if _is_sphere_on_axis(face, loc, direction):
                 cats[fid] = "contour"
@@ -84,6 +82,7 @@ def classify_faces(aag, loc, direction):
         if ax is None or not _on_axis(loc, direction, ax):
             continue
         cats[fid] = {geom.CYLINDER: "diameter", geom.CONE: "taper"}.get(kind, "contour")
+    cats = dict(sorted(cats.items()))
     # A partial revolved face that meets a face that is not coaxial in a
     # concave corner, or blends into one, is part of a milled feature, not
     # turned (blending: unless it is a piece of a nearly whole round).
@@ -97,23 +96,50 @@ def classify_faces(aag, loc, direction):
     return cats
 
 
-def candidate_axes(aag):
-    """Distinct axes of all faces of revolution, with the area revolved about each."""
+def _distinct_axes(aag):
+    """[(location, direction, ids of the faces revolved about it)], the
+    distinct axes of all faces of revolution."""
     axes = []
+    locs, dirs = np.empty((aag.n, 3)), np.empty((aag.n, 3))
     for fid in aag.ids():
         ax = revolution_axis(aag.face(fid))
         if ax is None:
             continue
-        for entry in axes:
-            if _on_axis(entry["loc"], entry["dir"], ax):
+        n, p, d = len(axes), np.array(ax[0].Coord()), np.array(ax[1].Coord())
+        # A quick look at all the axes so far leaves few to compare closely
+        # (a plate can have a thousand holes).
+        v = p - locs[:n]
+        off = np.linalg.norm(v - (v * dirs[:n]).sum(axis=1, keepdims=True) * dirs[:n], axis=1)
+        for i in np.nonzero((off < 2e-3) & (np.abs(dirs[:n] @ d) > 0.99))[0]:
+            if _on_axis(*axes[i][:2], ax):
+                axes[i][2].append(fid)
                 break
         else:
-            axes.append({"loc": ax[0], "dir": ax[1]})
-    for entry in axes:
-        cats = classify_faces(aag, entry["loc"], entry["dir"])
-        entry["cats"] = cats
-        entry["area"] = sum(geom.face_area(aag.face(f)) for f, c in cats.items() if c != "face")
-    return sorted(axes, key=lambda e: -e["area"])
+            locs[n], dirs[n] = p, d
+            axes.append((*ax, [fid]))
+    return axes
+
+
+def main_axis(aag):
+    """(location, direction, classify_faces) of the axis the largest area is
+    turned about; None for a body with no face of revolution."""
+    normals = {f: _plane_normal(aag.face(f)) for f in aag.ids() if aag.kinds[f] == geom.PLANE}
+    spheres = [f for f in aag.ids() if aag.kinds[f] == geom.SPHERE]
+    # The faces near an axis are the most that can be turned about it: from
+    # the largest down, until no axis left can beat the best one found.
+    axes = [(loc, direction, sorted({*fids, *spheres})) for loc, direction, fids in _distinct_axes(aag)]
+    areas = {f: geom.face_area(aag.face(f)) for f in {f for a in axes for f in a[2]}}
+    most = [sum(areas[f] for f in near) for _, _, near in axes]
+    best, largest = None, (-1.0, 0)
+    for i in sorted(range(len(axes)), key=lambda i: -most[i]):
+        if most[i] < largest[0] - 1e-6:
+            break
+        loc, direction, near = axes[i]
+        cats = classify_faces(aag, loc, direction, normals, near)
+        area = sum(areas[f] for f, c in cats.items() if c != "face")
+        if (area, -i) > largest:  # (of equal ones the first)
+            best, largest = (loc, direction, cats), (area, -i)
+    return best
 
 
 def radial_extent(aag, loc, direction, faces=None):
@@ -315,11 +341,10 @@ def analyze(aag, meshes):
     obstructions) for a body (meshes: its export.face_meshes); type is
     CNC_MILLING with no features, profile or obstructions when the body is
     not turned."""
-    axes = candidate_axes(aag)
-    if not axes:
+    axis = main_axis(aag)
+    if axis is None:
         return "CNC_MILLING", {}, set(), None, []
-    best = axes[0]
-    loc, direction, cats = best["loc"], best["dir"], best["cats"]
+    loc, direction, cats = axis
     rmax, z_lo, z_hi = radial_extent(aag, loc, direction)
     internal = {f for f, c in cats.items() if c != "face" and _internal(aag, f, loc, direction)}
     internal |= _face_groove_walls(aag, loc, direction, cats, internal, z_lo, z_hi)

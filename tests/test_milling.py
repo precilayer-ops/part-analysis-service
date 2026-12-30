@@ -401,6 +401,22 @@ def round_edges(shape, radius, pick):
     return mk.Shape()
 
 
+def test_wall_no_tool_can_come_along_goes_for_review():
+    # A round-bottomed groove along a bar's side is side milled. Between two
+    # slots, the bar's ends stand in the way of any tool running along it.
+    groove = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 15), gp_Dir(1, 0, 0)), 5, 100).Shape()
+    bar = BRepAlgoAPI_Cut(box(0, 0, 0, 100, 40, 30), groove).Shape()
+    body = inspect_body(extract_solids(bar)[0])[1]
+    assert len(body["features"]["sideMilling"]) == 1 and body["unrecognized"] == []
+    for x in (0, 90):
+        bar = BRepAlgoAPI_Fuse(bar, box(x, 0, 0, 10, 40, 30)).Shape()
+    for x in (10, 80):
+        bar = BRepAlgoAPI_Cut(bar, box(x, -1, -1, 10, 21, 32)).Shape()
+    body = inspect_body(extract_solids(bar)[0])[1]
+    (wall,) = body["features"]["sideMilling"]
+    assert wall["accessibleSideMillingAxes"] == [] and body["unrecognized"] == [wall["faceId"]]
+
+
 def test_round_where_a_groove_floor_meets_the_end_is_a_fillet():
     # A groove whose floor rounds off into the part's end face: the round
     # meets the groove's walls in concave edges but lies across its axis

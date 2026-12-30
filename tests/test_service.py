@@ -16,7 +16,7 @@ from pymongo import MongoClient
 from pymongo.errors import ServerSelectionTimeoutError
 from starlette.testclient import TestClient
 
-from service import VERSION, records, settings
+from service import VERSION, records, settings, workers
 from service.app import create_app
 from service.jobs import Jobs
 from service.runner import Runner
@@ -54,7 +54,9 @@ def service(db, tmp_path):
         runner = Runner(s, jobs, Storage(s, s3), pool, HostSlots(0, ""), db)
         runner.start()
         try:
-            yield TestClient(create_app(s, jobs, Storage(s, s3), runner, db)), s3, s
+            client = TestClient(create_app(s, jobs, Storage(s, s3), runner, db))
+            client.pool = pool
+            yield client, s3, s
         finally:
             runner.stop.set()
             pool.close()
@@ -116,6 +118,24 @@ def test_a_file_without_a_solid_fails_with_its_reason(service, tmp_path):
     answer = client.get(f"/api/v1/check-status/{r.json()['jobId']['id']}").json()
     assert answer["result"]["status"] is False and answer["result"]["error"] == "Failed to process files"
     assert answer["result"]["details"] == "ValueError: The file contains no solid body (nothing to machine)"
+
+
+def test_a_file_over_a_limit_fails_its_job_and_the_next_one_runs(service, db, tmp_path, monkeypatch):
+    client, _, s = service
+    monkeypatch.setattr(workers, "POLL", 0)
+
+    def upload():
+        with open(_step(tmp_path), "rb") as fh:
+            job = client.post("/api/v1/process", files={"file": ("block.stp", fh, "application/step")}).json()["jobId"]
+        return client.get(f"/api/v1/check-status/{job['id']}").json()
+
+    client.pool.s = dataclasses.replace(s, job_timeout=0)
+    answer = upload()
+    assert answer["status"] == "failed" and answer["result"] is None  # (the web page shows an error)
+    assert db["file_processing_jobs"].find_one()["error"] == "timed out after 0 s"
+    assert db[records.COLLECTIONS["staging"]].count_documents({}) == 0 and os.listdir(s.jobs_dir) == []
+    client.pool.s = s
+    assert upload()["result"]["status"] is True
 
 
 def test_requests_the_app_rejects(service):

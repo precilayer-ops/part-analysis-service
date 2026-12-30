@@ -3,8 +3,9 @@
 POST /api/v1/process            multipart field "file" (max 250 MB)
      200 {"success": true, "jobId": {"id": ..., "name": ..., "data": ...}}
 GET  /api/v1/check-status/<id>  200 {"success", "jobId", "status", "jobsInQueue", "result"}
-     status is processing / completed / failed; while processing, the
-     answer waits up to STATUS_WAIT seconds for the job to finish.
+     status is processing / completed / failed (failed: interrupted twice,
+     or over a time or memory limit); while processing, the answer waits up
+     to STATUS_WAIT seconds for the job to finish.
 GET  /hello                     as the app
 GET  /health                    200 when MongoDB answers, else 503
 

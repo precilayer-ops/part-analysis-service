@@ -49,7 +49,12 @@ def edge_length(edge):
 
 def face_normal_at(face, u, v):
     """Outward normal of the face at (u, v), honouring face orientation."""
-    surf = BRepAdaptor_Surface(face)
+    return surface_normal_at(BRepAdaptor_Surface(face, False), face, u, v)
+
+
+def surface_normal_at(surf, face, u, v):
+    """face_normal_at with the face's surface (its BRepAdaptor_Surface) at
+    hand: on a face with thousands of edges it is slow to make."""
     props = BRepLProp_SLProps(surf, u, v, 1, 1e-6)
     if not props.IsNormalDefined():
         return None

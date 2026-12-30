@@ -1,5 +1,7 @@
 """Runs queued jobs: the CNC analysis of an uploaded STEP file, with the
-result the old app returned (its processUserStepFile)."""
+result the old app returned (its processUserStepFile). Unlike there, the job
+of a file that hits a time or memory limit fails: the web page then says so,
+while it shows nothing for a completed job with an error."""
 import json
 import logging
 import os
@@ -12,7 +14,7 @@ import uuid
 from . import VERSION, records
 from .jobs import LEASE
 from .storage import extension, safe_name
-from .workers import ProcessingError
+from .workers import LimitError, ProcessingError
 
 log = logging.getLogger("featrec.jobs")
 IDLE_WAIT = 0.5  # seconds a runner waits for new work before checking again
@@ -70,14 +72,20 @@ class Runner:
         threading.Thread(target=renew, daemon=True).start()
         started = time.monotonic()
         info = {"peak_mb": None}
+        limit = None
         try:
             result = self.process(job["data"], info)
+        except LimitError as exc:
+            limit = str(exc)
+            result = _error_result(exc)
         except Exception as exc:  # anything unexpected still answers like the app
             log.exception("job %s failed", job["_id"])
             result = _error_result(exc)
         finally:
             held.set()
-        if not self.jobs.complete(job["_id"], owner, result):
+        done = (self.jobs.fail(job["_id"], owner, limit) if limit else
+                self.jobs.complete(job["_id"], owner, result))
+        if not done:
             log.warning("job %s: finished after its lease was lost; result dropped", job["_id"])
         log.info(json.dumps({"job": str(job["_id"]), "version": VERSION, "file": job["data"]["filesS3Data"].get("originalname"),
                              "bytes": job["data"]["filesS3Data"].get("size"), "ok": result["status"],
