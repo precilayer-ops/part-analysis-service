@@ -16,7 +16,7 @@ from pymongo import MongoClient
 from pymongo.errors import ServerSelectionTimeoutError
 from starlette.testclient import TestClient
 
-from service import VERSION, records, settings, workers
+from service import VERSION, details, records, settings, workers
 from service.app import create_app
 from service.jobs import Jobs
 from service.runner import Runner
@@ -96,8 +96,25 @@ def test_upload_to_result(service, db, tmp_path):
     staging = db[records.COLLECTIONS["staging"]].find_one()
     assert str(staging["_id"]) == result["stagingPartResponse"]["_id"]
     assert staging["bboxDx_mm"] == 40 and staging["numFaces"] == 6 and staging["name"]
+    row = db[details.COLLECTIONS["details"]].find_one()
+    assert row["stagingPartsDataId"] == staging["_id"] and row["jsonFileUrl"] == files[0]["json"]
+    assert all("stagingPartsDataId_1" in db[c].index_information() for c in details.COLLECTIONS.values())
     assert os.listdir(s.jobs_dir) == []  # nothing left on disk
     assert db["file_processing_jobs"].find_one()["version"] == VERSION
+
+
+def test_a_part_is_answered_when_its_details_cannot_be_saved(service, db, tmp_path, monkeypatch):
+    def fail(*_):
+        raise RuntimeError("no room")
+
+    monkeypatch.setattr(details, "save", fail)
+    client, _, _ = service
+    with open(_step(tmp_path), "rb") as fh:
+        job = client.post("/api/v1/process", files={"file": ("block.stp", fh, "application/step")}).json()["jobId"]
+    answer = client.get(f"/api/v1/check-status/{job['id']}").json()
+    assert answer["status"] == "completed" and answer["result"]["status"] is True
+    assert db[records.COLLECTIONS["staging"]].count_documents({}) == 1
+    assert db[details.COLLECTIONS["details"]].count_documents({}) == 0
 
 
 def test_a_bad_file_fails_with_its_reason(service, db):

@@ -9,7 +9,11 @@ material) and outward (clearance: distance to the next wall of the part);
 min and max are taken over the samples that hit, and "area" is the area of
 the pieces whose sample is below the reference value. Those pieces are the
 DFM GLB's "Thickness issues" and "Clearance issues", as in the SDK's, whose
-area is the reported area."""
+area is the reported area.
+
+The smallest of these distances is often no wall or gap but the sharp edge or
+corner where two faces meet. So the thinnest wall and the smallest gap between
+two faces that do not touch are reported as well, with those faces."""
 import math
 
 import numpy as np
@@ -47,11 +51,11 @@ def samples(points, normals, triangles, spacing):
     sample per piece, at a point of a low-discrepancy sequence inside it (the
     centroid when k = 1). Returns the pieces' corners (n x 3 x 3), the
     samples' positions and unit normals (interpolated from the vertex
-    normals) and the pieces' areas."""
+    normals), the pieces' areas and the triangles they are cut from."""
     a, b, c = (points[triangles[:, i]] for i in range(3))
     area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
     k = np.maximum(np.ceil(np.sqrt(area) / spacing), 1).astype(np.int64)
-    corners, centres, dirs, areas = [], [], [], []
+    corners, centres, dirs, areas, sources = [], [], [], [], []
     for kk in np.unique(k):
         sel = np.nonzero(k == kk)[0]
         g = _grid(int(kk))  # pieces x corners x weights
@@ -68,7 +72,8 @@ def samples(points, normals, triangles, spacing):
         centres.append(np.einsum("pw,mwx->mpx", wp, tri_pts).reshape(-1, 3))
         dirs.append(_unit(np.einsum("pw,mwx->mpx", wp, tri_nrm)).reshape(-1, 3))
         areas.append(np.repeat(area[sel] / kk ** 2, kk ** 2))
-    return np.concatenate(corners), np.concatenate(centres), np.concatenate(dirs), np.concatenate(areas)
+        sources.append(np.repeat(sel, kk ** 2))
+    return tuple(np.concatenate(x) for x in (corners, centres, dirs, areas, sources))
 
 
 def _grid(k):
@@ -101,18 +106,43 @@ def _summary(dist, area, ref, kind):
     }
 
 
-def analyze(meshes):
+def _touching(solid, count):
+    """The pairs of faces that share a vertex (each face with itself among
+    them), as a sorted array of face * count + face, with 0-based faces."""
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(solid, TopAbs_FACE, faces)
+    vertex_faces = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(solid, TopAbs_VERTEX, TopAbs_FACE, vertex_faces)
+    pairs = {f * (count + 1) for f in range(count)}
+    for i in range(1, vertex_faces.Extent() + 1):
+        at = {faces.FindIndex(f) - 1 for f in vertex_faces.FindFromIndex(i)}
+        pairs |= {a * count + b for a in at for b in at}
+    return np.array(sorted(pairs))
+
+
+def _closest(dist, pairs, touching, count):
+    """{"value", "faceIds"} of the shortest distance between two faces that do
+    not touch, or None."""
+    apart = np.nonzero(np.isfinite(dist) & ~np.isin(pairs, touching))[0]
+    if not len(apart):
+        return None
+    at = apart[dist[apart].argmin()]
+    return {"value": float(dist[at]), "faceIds": sorted(int(f) + 1 for f in divmod(pairs[at], count))}
+
+
+def analyze(solid, meshes):
     """({"thicknessAnalysis": ..., "clearanceAnalysis": ...}, issues) for a
-    body, from its face meshes (export.face_meshes). issues: the DFM GLB's
-    groups [(name, [(positions, normals, triangles)])], those with samples below."""
+    body, from its face meshes (export.face_meshes), with "thinnestWall" and
+    "smallestGap" where it has them. issues: the DFM GLB's groups
+    [(name, [(positions, normals, triangles)])], those with samples below."""
     points, normals, triangles = export.merged(meshes)
     if not len(triangles):
         return {"thicknessAnalysis": _summary(np.zeros(0), np.zeros(0), REF_THICKNESS, "Thickness"),
                 "clearanceAnalysis": _summary(np.zeros(0), np.zeros(0), REF_CLEARANCE, "Clearance")}, []
     diag = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
-    corners, centres, dirs, area = samples(points, normals, triangles, SAMPLE_FRACTION * diag)
-    dist, _ = raycast.nearest_hits(points[triangles], np.concatenate([centres, centres]),
-                                   np.concatenate([-dirs, dirs]), RAY_EPS * diag)
+    corners, centres, dirs, area, sources = samples(points, normals, triangles, SAMPLE_FRACTION * diag)
+    dist, hit = raycast.nearest_hits(points[triangles], np.concatenate([centres, centres]),
+                                     np.concatenate([-dirs, dirs]), RAY_EPS * diag)
     n = len(centres)
     issues = []
     for name, below in (("Thickness issues", dist[:n] < REF_THICKNESS),
@@ -121,10 +151,19 @@ def analyze(meshes):
             m = int(below.sum())
             issues.append((name, [(corners[below].reshape(-1, 3), np.repeat(dirs[below], 3, axis=0),
                                    np.arange(3 * m).reshape(m, 3))]))
-    return {
+    result = {
         "thicknessAnalysis": _summary(dist[:n], area, REF_THICKNESS, "Thickness"),
         "clearanceAnalysis": _summary(dist[n:], area, REF_CLEARANCE, "Clearance"),
-    }, issues
+    }
+    count = len(meshes)
+    faces = np.repeat(np.arange(count), [len(t) for _, _, t in meshes])  # of each triangle
+    pairs = np.tile(faces[sources], 2) * count + faces[hit]
+    touching = _touching(solid, count)
+    for name, part in (("thinnestWall", slice(n)), ("smallestGap", slice(n, None))):
+        closest = _closest(dist[part], pairs[part], touching, count)
+        if closest:
+            result[name] = closest
+    return result, issues
 
 
 def warnings(result):

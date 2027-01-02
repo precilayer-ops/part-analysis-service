@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from . import VERSION, records
+from . import VERSION, details, records
 from .jobs import LEASE
 from .storage import extension, safe_name
 from .workers import ProcessingError
@@ -37,6 +37,7 @@ class Runner:
         self.host = socket.gethostname()
 
     def start(self):
+        details.create_indexes(self.db)
         shutil.rmtree(self.s.jobs_dir, ignore_errors=True)  # leftovers of a previous run
         os.makedirs(self.s.jobs_dir, exist_ok=True)
         for _ in range(self.s.workers):
@@ -108,6 +109,7 @@ class Runner:
             files = self.storage.upload_outputs(out_dir, name)
             recs = records.build(doc, upload["originalname"])
             records.save(self.db, recs)
+            self._save_details(doc, recs["staging"]["_id"], files[0]["json"])
             return {
                 "message": "Files processed and uploaded successfully",
                 "status": True,
@@ -118,3 +120,11 @@ class Runner:
             }
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)
+
+    def _save_details(self, doc, parent, json_url):
+        """Saves the extra tables. The app does not need them to show or price
+        the part, so the job goes on without them if that fails."""
+        try:
+            details.save(self.db, details.build(doc, parent, json_url))
+        except Exception:
+            log.exception("could not save the details of part %s", parent)

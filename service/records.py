@@ -168,7 +168,7 @@ def _string_array(v):
     return [_cast_string(x) for x in (v if isinstance(v, list) else [v])]
 
 
-def _doc(fields, now, timestamps=True, created=False):
+def document(fields, now, timestamps=True, created=False):
     """A saved Mongoose document: _id, the schema's fields that are set,
     createdAt/updatedAt where the schema has timestamps, and __v, which
     insertMany puts before the timestamps and create (created) after them."""
@@ -410,16 +410,16 @@ def build(doc, original_name, now=None):
     "shafts": [...], "axis_bores": [...]} for the featrec JSON doc."""
     now = now or dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     fields = staging_fields(doc, original_name)
-    staging = _doc({k: fields[k] for k in STAGING_ORDER}, now, created=True)
+    staging = document({k: fields[k] for k in STAGING_ORDER}, now, created=True)
     parent = staging["_id"]
     features = get(doc, "parts", 0, "bodies", 0, "features")
     out = {"staging": staging, "holes": [], "warnings": [], "grooves": [], "shafts": [], "axis_bores": []}
     if truthy(fields["features_holes"]):
-        out["holes"] = [_doc(_hole(h, parent), now) for h in get(features, "holes")]
+        out["holes"] = [document(_hole(h, parent), now) for h in get(features, "holes")]
     if truthy(fields["features_bores"]):
-        out["axis_bores"] = [_doc(_axis_bore(b, parent), now) for b in get(features, "bores")]
+        out["axis_bores"] = [document(_axis_bore(b, parent), now) for b in get(features, "bores")]
     if truthy(fields["warnings"]):
-        out["warnings"] = [_doc({
+        out["warnings"] = [document({
             "code": num(get(w, "code")) if get(w, "code") is not None else None,
             "label": _cast_string(get(w, "label")),
             "faceIds": _number_array(get(w, "faceIds")),
@@ -427,7 +427,7 @@ def build(doc, original_name, now=None):
             "stagingPartsDataId": parent,
         }, now, timestamps=False) for w in get(doc, "parts", 0, "bodies", 0, "semanticCodes", "warnings")]
     if truthy(fields["nvFeatures_nvGrooves"]):
-        out["grooves"] = [_doc({
+        out["grooves"] = [document({
             "cellId": get(g, "cellId"),
             "segmentIds": _number_array(get(g, "segmentIds")),
             "basicPosition": _string_array(get(g, "basicPosition")),
@@ -439,7 +439,7 @@ def build(doc, original_name, now=None):
             "stagingPartsDataId": parent,
         }, now, timestamps=False) for g in get(features, "nvFeatures", "nvGrooves")]
     if truthy(fields["features_shafts"]):
-        out["shafts"] = [_doc({
+        out["shafts"] = [document({
             "faceIds": _number_array(get(s, "faceIds")),
             "diameter": round2(jor(get(s, "diameter"), 0)),
             "length": round2(jor(get(s, "length"), 0)),

@@ -121,7 +121,7 @@ def inspect_file(path, out_stem=None, image=False, gltf=False, gltf_colors=False
             bodies.append(body)
             issues = []
             if raycast.available:  # the compiled ray caster (see featrec/raycast.c)
-                result, issues = dfm.analyze(meshes)
+                result, issues = dfm.analyze(solid, meshes)
                 body["dfm"].update(result)
                 body["semanticCodes"]["warnings"] += dfm.warnings(body["dfm"])
             if not body["semanticCodes"]["warnings"]:

@@ -6,7 +6,7 @@ import struct
 import numpy as np
 import pytest
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeWedge
 from OCP.gp import gp_Pnt
 
 from featrec import dfm, export, raycast
@@ -31,7 +31,8 @@ def test_slotted_block():
     """20 mm cube with an 8 mm slot down to a 5 mm floor: walls 6 mm."""
     block = BRepPrimAPI_MakeBox(20, 20, 20).Shape()
     slot = BRepPrimAPI_MakeBox(gp_Pnt(6, -1, 5), 8, 22, 16).Shape()
-    res, issues = dfm.analyze(export.face_meshes(BRepAlgoAPI_Cut(block, slot).Shape()))
+    shape = BRepAlgoAPI_Cut(block, slot).Shape()
+    res, issues = dfm.analyze(shape, export.face_meshes(shape))
     t, c = res["thicknessAnalysis"], res["clearanceAnalysis"]
     assert t["minThickness"] == pytest.approx(5, abs=1e-6)
     assert t["maxThickness"] == pytest.approx(20, abs=1e-6)
@@ -40,13 +41,35 @@ def test_slotted_block():
     assert c["maxClearance"] == pytest.approx(8, abs=1e-6)
     assert c["area"] == 0
     assert dfm.warnings(res) == [] and issues == []
+    # The floor is the thinnest wall, the slot's walls the smallest gap.
+    for key, size in (("thinnestWall", 5), ("smallestGap", 8)):
+        assert res[key]["value"] == pytest.approx(size, abs=1e-6) and len(res[key]["faceIds"]) == 2
+    assert _normals(shape, res["thinnestWall"]["faceIds"]) == [(0, 0, -1), (0, 0, 1)]
+    assert _normals(shape, res["smallestGap"]["faceIds"]) == [(-1, 0, 0), (1, 0, 0)]
+
+
+def _normals(shape, face_ids):
+    """The outward normals of plane faces, sorted."""
+    meshes = export.face_meshes(shape)
+    return sorted(tuple(int(round(x)) for x in meshes[f - 1][1][0]) for f in face_ids)
+
+
+def test_a_sharp_edge_is_no_thin_wall():
+    """A wedge thins out to nothing at its edge, where its two long faces
+    meet: no wall, while the thickness measured there is small."""
+    wedge = BRepPrimAPI_MakeWedge(20, 10, 20, 0).Shape()  # 10 mm high at one end, 0 at the other
+    res, _ = dfm.analyze(wedge, export.face_meshes(wedge))
+    assert res["thicknessAnalysis"]["minThickness"] < 0.5
+    assert res["thinnestWall"]["value"] == pytest.approx(20, abs=1e-6)  # from side to side
+    assert "smallestGap" not in res  # nothing on it faces another face
 
 
 def test_thin_wall_and_narrow_gap_warn():
     """20 mm cube with a 0.6 mm slot leaving a 0.3 mm floor."""
     block = BRepPrimAPI_MakeBox(20, 20, 20).Shape()
     slot = BRepPrimAPI_MakeBox(gp_Pnt(10, -1, 0.3), 0.6, 22, 20).Shape()
-    res, issues = dfm.analyze(export.face_meshes(BRepAlgoAPI_Cut(block, slot).Shape()))
+    shape = BRepAlgoAPI_Cut(block, slot).Shape()
+    res, issues = dfm.analyze(shape, export.face_meshes(shape))
     assert res["thicknessAnalysis"]["minThickness"] == pytest.approx(0.3, abs=1e-6)
     assert res["clearanceAnalysis"]["minClearance"] == pytest.approx(0.6, abs=1e-6)
     assert [w["code"] for w in dfm.warnings(res)] == [2204, 2205]
@@ -63,7 +86,8 @@ def test_thin_wall_and_narrow_gap_warn():
 def test_dfm_glb(tmp_path):
     block = BRepPrimAPI_MakeBox(20, 20, 20).Shape()
     slot = BRepPrimAPI_MakeBox(gp_Pnt(10, -1, 0.3), 0.6, 22, 20).Shape()
-    _, issues = dfm.analyze(export.face_meshes(BRepAlgoAPI_Cut(block, slot).Shape()))
+    shape = BRepAlgoAPI_Cut(block, slot).Shape()
+    _, issues = dfm.analyze(shape, export.face_meshes(shape))
     export.write_groups_glb(tmp_path / "a_dfm.glb", "DFM Analysis", issues, export.DFM_COLORS)
     export.write_groups_glb(tmp_path / "b_dfm.glb", "DFM Analysis", [], export.DFM_COLORS)
     docs = []
@@ -79,7 +103,7 @@ def test_dfm_glb(tmp_path):
 def test_one_sample_in_each_piece():
     points = np.array([[0, 0, 0], [10, 0, 0], [0, 4, 0], [10, 4, 0]], float)
     normals = np.tile([0, 0, 1.0], (4, 1))
-    corners, centres, dirs, area = dfm.samples(points, normals, np.array([[0, 1, 2], [1, 3, 2]]), 0.5)
+    corners, centres, dirs, area, sources = dfm.samples(points, normals, np.array([[0, 1, 2], [1, 3, 2]]), 0.5)
     assert len(area) == 2 * 9 ** 2 and area.sum() == pytest.approx(40)  # k = ceil(sqrt(20) / 0.5)
     d = 0.5 * np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     assert np.allclose(d[:, 2], area)  # the pieces tile the triangles, turned as they are
@@ -87,3 +111,4 @@ def test_one_sample_in_each_piece():
         m = np.linalg.solve(np.array([b - a, c - a]).T, p - a)
         assert (m >= -1e-9).all() and m.sum() <= 1 + 1e-9  # each sample in its own piece
     assert np.allclose(dirs, [0, 0, 1])
+    assert (sources == np.repeat([0, 1], 9 ** 2)).all()

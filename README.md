@@ -68,6 +68,14 @@ docker run -d --name featrec-dev-ndcs --restart unless-stopped --network host -e
   -e SLOTS_DIR=/slots -v /var/lib/featrec/slots:/slots featrec:0.4.0
 ```
 
+Besides the old app's records it saves what else the JSON holds of the part in
+four tables of its own (`service/details.py`): `feature_pockets_tables`,
+`feature_fillets_tables`, `feature_chamfers_tables` and
+`part_analysis_details_tables` (one row: the JSON's link, unrecognized faces,
+blocked edges, thinnest wall and smallest gap). Like the old app's tables they
+cover the first body of the first part, and rows link to the staging document
+by `stagingPartsDataId`. A part is answered even when they cannot be saved.
+
 Deployments do this through `deploy/deploy.sh`, from the CI workflow: see
 [docs/DEPLOY.md](docs/DEPLOY.md). `tools/sidebyside/` runs the old app (with
 the SDK image) and the service side by side on one machine and compares
@@ -328,6 +336,12 @@ spots differ. It adds about 0.07 s per part (median; 3 s on the largest).
 The pieces below 0.5 mm thickness or 1 mm clearance are the `_dfm.glb`'s
 "Thickness issues" and "Clearance issues", drawn red, as the image draws
 them (same nodes; the area drawn is the area reported).
+
+The minimum thickness is often a sharp edge or corner, not a wall: of 30 parts
+below 0.5 mm, 18 had no such wall between faces apart. So our JSON adds
+`dfm.thinnestWall` and `dfm.smallestGap` (`value` and the two `faceIds`), the
+shortest distances between faces that share no vertex, left out when there are
+none. The image has neither; its values and the warnings stay as they are.
 
 Accessibility (`dfm` face, edge and vertex keys, warnings 2201, 2202 and
 2203, and the `_dfm.glb`'s "Face issues", "Edge issues" and "Vertex issues"):

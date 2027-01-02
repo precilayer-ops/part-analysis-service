@@ -32,6 +32,7 @@ service/
   workers.py    CAD worker processes and the host-wide slot limit
   storage.py    S3 upload/download, keys and URLs as today
   records.py    JSON -> staging_part_data + 5 tables (port of controller.js)
+  details.py    JSON -> 4 tables the old app did not have
 ```
 
 ### One container per deployment, with a host-wide limit
@@ -95,6 +96,9 @@ uploaded one by one, and the frontend only checks every 5 s.
   `controller.js`, including its quirks (for example chamfer area = length x
   width, `no_of_features` counting fillets and chamfers divided by 3).
   Changing a formula becomes a deliberate, separate change.
+- Anything more we store goes into tables of its own (`details.py`), linked by
+  `stagingPartsDataId`: the app's models pass unknown fields of the old tables
+  on to its web pages.
 
 ### Ready for other files and analyses
 
